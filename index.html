@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Muv-Luv 前线部队 · 1974—2001</title>
+  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/screens.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">
+      <span class="brand-mark">◈</span>
+      <span class="brand-text">前线混成战术机部队</span>
+    </div>
+    <div class="top-date" id="top-date">1974 年 W27</div>
+    <div class="top-resources" id="top-resources"></div>
+    <div class="top-grade" id="top-grade"></div>
+    <div class="top-actions">
+      <button class="btn btn-primary" id="btn-advance" title="推进一周">推进一周 ▶</button>
+      <button class="btn" id="btn-advance-event" title="推进到下一个事件或战斗">推进到事件</button>
+      <button class="btn" id="btn-save" title="保存">保存</button>
+      <button class="btn btn-ghost" id="btn-menu" title="菜单">菜单</button>
+    </div>
+  </header>
+
+  <nav id="tabs">
+    <button class="tab active" data-tab="overview">概况</button>
+    <button class="tab" data-tab="pilots">机师</button>
+    <button class="tab" data-tab="mecha">机体</button>
+    <button class="tab" data-tab="formation">编成</button>
+    <button class="tab" data-tab="base">基地</button>
+    <button class="tab" data-tab="fronts">战线</button>
+    <button class="tab" data-tab="tech">科技</button>
+    <button class="tab" data-tab="log">日志</button>
+  </nav>
+
+  <main id="screen" class="screen">
+    <div class="loading">正在建立部队档案……</div>
+  </main>
+
+  <div id="modal-root"></div>
+  <div id="toast-root"></div>
+  <footer id="foot">
+    <span>UN Frontier Composite TSF Force · 1974—2001</span>
+    <span id="foot-status">—</span>
+  </footer>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

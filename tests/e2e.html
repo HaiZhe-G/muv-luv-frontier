@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>E2E</title></head>
+<body>
+<div id="screen"></div>
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<pre id="out">running...</pre>
+<script type="module">
+const out = document.getElementById('out');
+const lines = [];
+const log = (...a) => { lines.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')); out.textContent = lines.join('\n'); };
+window.addEventListener('error', e => log('WINDOW ERROR', e.message));
+window.addEventListener('unhandledrejection', e => log('UNHANDLED', String(e.reason)));
+
+const stubActions = new Proxy({}, { get: (t, k) => (...args) => { log('action', String(k), JSON.stringify(args).slice(0, 120)); return true; } });
+
+try {
+  const { newGame, teamGrade } = await import('../js/core/state.js');
+  const { DATA } = await import('../js/data/index.js');
+  const Campaign = await import('../js/sim/campaign.js');
+  const Battle = await import('../js/sim/battle.js');
+  const Screens = await import('../js/ui/screens.js');
+  log('数据', { fronts: DATA.fronts.length, mecha: DATA.mecha.length, weapons: DATA.weapons.length, traits: DATA.traits.length, cards: DATA.cards.length, events: DATA.events.length, enemies: DATA.enemies.length });
+
+  const s = newGame(2026);
+  log('新游戏', { units: s.units.length, pilots: s.pilots.length, grade: teamGrade(s).label, cr: s.resources.CR });
+
+  // 推进 12 周，遇到战斗则自动结算
+  let battles = 0;
+  for (let i = 0; i < 12; i++) {
+    const r = Campaign.advanceWeek(s);
+    if (r && r.battle) {
+      battles++;
+      const b = Battle.createBattle(s, r.enemy || {});
+      const res = Battle.autoBattle(s, b);
+      const result = res.result || b.result || {};
+      Campaign.finishBattle(s, result, b);
+      log('战斗', i, { winner: result.winner, innings: result.innings ?? b.innings, playerAlive: (b.playerUnits || []).filter(u => u.hp > 0).length, enemyAlive: (b.enemyUnits || []).filter(u => u.hp > 0).length });
+    }
+  }
+  log('推进后', { year: s.year, week: s.week, battles, stats: s.stats });
+
+  const screen = document.getElementById('screen');
+  for (const tab of ['overview', 'pilots', 'mecha', 'formation', 'base', 'fronts', 'tech', 'log']) {
+    try {
+      Screens.renderScreen(screen, s, stubActions, tab);
+      log('渲染', tab, 'ok html', screen.innerHTML.length);
+    } catch (e) { log('渲染失败', tab, String(e && e.stack || e)); }
+  }
+
+  // 战斗 UI 渲染
+  try {
+    const BattleUI = await import('../js/ui/battle.js');
+    const b = Battle.createBattle(s, {});
+    BattleUI.renderBattle(screen, s, b, { pickCard: () => {}, auto: () => {}, finish: () => {} });
+    log('战斗UI ok html', screen.innerHTML.length, 'hand=', (b.hand || []).length, 'players=', (b.playerUnits || []).length);
+  } catch (e) { log('战斗UI失败', String(e && e.stack || e)); }
+
+  log('DONE');
+} catch (e) {
+  log('FATAL', String(e && e.stack || e));
+}
+</script>
+</body>
+</html>
