@@ -1,0 +1,137 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Muv-Luv 前线部队 · 1974—2001</title>
+  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/screens.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">
+      <span class="brand-mark">◈</span>
+      <span class="brand-text">前线混成战术机部队</span>
+    </div>
+    <div class="top-date" id="top-date">1974 年 W27 · 欧洲战线</div>
+    <div class="top-resources" id="top-resources"><span class="res" title="资金"><span>资金</span><b class="mono">12,000</b></span><span class="res" title="物资"><span>物资</span><b class="mono">400</b></span><span class="res" title="G 元素"><span>G元素</span><b class="mono">5</b></span><span class="res" title="燃料"><span>燃料</span><b class="mono">300</b></span><span class="res" title="备件"><span>备件</span><b class="mono">120</b></span><span class="res" title="数据"><span>数据</span><b class="mono">0</b></span><span class="res" title="声望"><span>声望</span><b class="mono">50</b></span><span class="res" title="政治资本"><span>政治</span><b class="mono">50</b></span></div>
+    <div class="top-grade" id="top-grade">部队等级 <b>E</b> <span class="muted small">(9/9 席 · 6.5)</span></div>
+    <div class="top-actions">
+      <button class="btn btn-primary" id="btn-advance" title="推进一周">推进一周 ▶</button>
+      <button class="btn" id="btn-advance-event" title="推进到下一个事件或战斗">推进到事件</button>
+      <button class="btn" id="btn-save" title="保存">保存</button>
+      <button class="btn btn-ghost" id="btn-menu" title="菜单">菜单</button>
+    </div>
+  </header>
+
+  <nav id="tabs">
+    <button class="tab active" data-tab="overview">概况</button>
+    <button class="tab" data-tab="pilots">机师</button>
+    <button class="tab" data-tab="mecha">机体</button>
+    <button class="tab" data-tab="formation">编成</button>
+    <button class="tab" data-tab="base">基地</button>
+    <button class="tab" data-tab="fronts">战线</button>
+    <button class="tab" data-tab="tech">科技</button>
+    <button class="tab" data-tab="log">日志</button>
+  </nav>
+
+  <main id="screen" class="screen">
+  <div class="sc-page sc-overview">
+    <section class="sc-hero">
+      <div class="sc-hero-main">
+        <div class="sc-eyebrow">联合国前线混成战术机部队</div>
+        <h1 class="sc-hero-title">1974 年 W27<span class="sc-hero-season">夏</span></h1>
+        <div class="sc-hero-sub">
+          <span>战线：<b>欧洲战线</b></span>
+          <span>烈度：<span class="sc-stars" title="烈度 8/10">★★★★★★★★☆☆</span></span>
+          <span>编制：<b>9</b>/9 席 · 预备 <b>3</b>/3</span>
+        </div>
+      </div>
+      <div class="sc-hero-side">
+        <div class="sc-gradebox" style="border-color:#58a6ff">
+          <span class="sc-gradebox-k">团队等级</span>
+          <b class="sc-gradebox-v" style="color:#58a6ff">E</b>
+          <span class="sc-gradebox-n">常规</span>
+        </div>
+      </div>
+    </section>
+    
+    <div class="sc-resstrip"><div class="sc-resitem" title="资金">
+      <span class="sc-resicon">₡</span>
+      <span class="sc-resval">12,000</span>
+      <span class="sc-reskey">资金</span>
+    </div><div class="sc-resitem" title="物资">
+      <span class="sc-resicon">▣</span>
+      <span class="sc-resval">400</span>
+      <span class="sc-reskey">物资</span>
+    </div><div class="sc-resitem" title="G 元素">
+      <span class="sc-resicon">◆</span>
+      <span class="sc-resval">5</span>
+      <span class="sc-reskey">G 元素</span>
+    </div><div class="sc-resitem" title="燃料">
+      <span class="sc-resicon">油</span>
+      <span class="sc-resval">300</span>
+      <span class="sc-reskey">燃料</span>
+    </div><div class="sc-resitem" title="备件">
+      <span class="sc-resicon">⚙</span>
+      <span class="sc-resval">120</span>
+      <span class="sc-reskey">备件</span>
+    </div><div class="sc-resitem" title="数据">
+      <span class="sc-resicon">⬢</span>
+      <span class="sc-resval">0</span>
+      <span class="sc-reskey">数据</span>
+    </div><div class="sc-resitem" title="声望">
+      <span class="sc-resicon">★</span>
+      <span class="sc-resval">50</span>
+      <span class="sc-reskey">声望</span>
+    </div><div class="sc-resitem" title="政治资本">
+      <span class="sc-resicon">⚑</span>
+      <span class="sc-resval">50</span>
+      <span class="sc-reskey">政治资本</span>
+    </div></div>
+    <div class="sc-grid2">
+      <section class="sc-card">
+        <header class="sc-cardhead"><h2>基地设施</h2><span class="sc-muted">9 类 · 平均 Lv1.0</span></header>
+        <div class="sc-facgrid"><div class="sc-facmini"><span>机库</span><b>Lv1</b></div><div class="sc-facmini"><span>维修厂</span><b>Lv1</b></div><div class="sc-facmini"><span>训练场</span><b>Lv1</b></div><div class="sc-facmini"><span>模拟器</span><b>Lv1</b></div><div class="sc-facmini"><span>医疗</span><b>Lv1</b></div><div class="sc-facmini"><span>研发</span><b>Lv1</b></div><div class="sc-facmini"><span>宿舍</span><b>Lv1</b></div><div class="sc-facmini"><span>指挥</span><b>Lv1</b></div><div class="sc-facmini"><span>补给库</span><b>Lv1</b></div></div>
+      </section>
+      <section class="sc-card">
+        <header class="sc-cardhead"><h2>部队状况</h2></header>
+        <div class="sc-factlist">
+          <div><span>战斗</span><b>0</b></div>
+          <div><span>胜 / 负</span><b>0 / 0</b></div>
+          <div><span>累计击坠</span><b>0</b></div>
+          <div><span>阵亡</span><b class="sc-danger">0</b></div>
+          <div><span>在役机师</span><b>12 / 12</b></div>
+          <div><span>机体总数</span><b>12</b></div>
+        </div>
+      </section>
+    </div>
+    <section class="sc-card">
+      <header class="sc-cardhead"><h2>最近日志</h2></header>
+      <ul class="sc-loglist sc-loglist-sm"><li class="sc-logline sc-log-info">
+    <span class="sc-logtime">1974 年 W27</span>
+    <span class="sc-logtype">系统</span>
+    <span class="sc-logtext">当前部队由 9 席 + 3 预备组成。请先熟悉机师、机体与基地。</span>
+  </li><li class="sc-logline sc-log-info">
+    <span class="sc-logtime">1974 年 W27</span>
+    <span class="sc-logtype">系统</span>
+    <span class="sc-logtext">联合国前线混成战术机部队成立。F-4“幽灵”列装，第一代战术机时代开始。</span>
+  </li></ul>
+    </section>
+    <section class="sc-quick">
+      <button type="button" class="sc-btn sc-btn-primary" data-act="week">▶ 推进一周</button>
+      <button type="button" class="sc-btn" data-act="advance">⏩ 推进到事件/战斗</button>
+      <button type="button" class="sc-btn sc-btn-ghost" data-act="save">💾 保存</button>
+    </section>
+  </div></main>
+
+  <div id="modal-root"></div>
+  <div id="toast-root"></div>
+  <footer id="foot">
+    <span>UN Frontier Composite TSF Force · 1974—2001</span>
+    <span id="foot-status">第 0 周 · 战斗 0 场 · 胜 0 · 阵亡 0</span>
+  </footer>
+
+  <script type="module" src="./js/app.js"></script>
+
+
+</body></html>
