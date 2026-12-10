@@ -1,0 +1,8 @@
+﻿_chrome-profile/
+_edge-profile/
+*.out
+_cdp*
+_remote*
+_page.html
+_e2e.txt
+node_modules/
