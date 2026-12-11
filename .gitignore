@@ -1,8 +1,11 @@
 ﻿_chrome-profile/
 _edge-profile/
+_screenshots/
+_*.png
+_*.jpg
+_*.py
+_*.ps1
+_*.mjs
+_*.html
 *.out
-_cdp*
-_remote*
-_page.html
-_e2e.txt
 node_modules/

@@ -1,5 +1,6 @@
 // 游戏状态：初始存档、存档读写、团队等级、单位属性
 import { DATA } from '../data/index.js';
+import { pickPortrait } from '../data/assets.js';
 import {
   clamp, avg, sum, uid, ri, pick, shuffle, rng, dateLabel,
   N_MAX, SEATS, STAT_KEYS, grade
@@ -107,6 +108,7 @@ export function createPilot(state, opts = {}) {
     bornYear: state.year - (opts.age || 20),
     note: ''
   };
+  pilot.portrait = pickPortrait(pilot.gender, pilot.id || pilot.name);
   return pilot;
 }
 

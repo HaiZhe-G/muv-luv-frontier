@@ -1,0 +1,418 @@
+﻿[
+    {
+        "group":  "mecha",
+        "key":  "F-4",
+        "title":  "F-4 Phantom",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/7/73/F-4_Phantom.png/revision/latest/scale-to-width-down/590?cb=20221004010034",
+        "file":  "assets\\mecha\\F-4.png",
+        "bytes":  100754
+    },
+    {
+        "group":  "mecha",
+        "key":  "F-5",
+        "title":  "F-5 Freedom Fighter",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/2/21/Freedom_fightan.png/revision/latest/scale-to-width-down/514?cb=20220808233016",
+        "file":  "assets\\mecha\\F-5.png",
+        "bytes":  84394
+    },
+    {
+        "group":  "mecha",
+        "key":  "F-14",
+        "title":  "F-14 Tomcat",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/8/87/Nekonyan.png/revision/latest/scale-to-width-down/523?cb=20220808231323",
+        "file":  "assets\\mecha\\F-14.png",
+        "bytes":  82548
+    },
+    {
+        "group":  "mecha",
+        "key":  "F-15",
+        "title":  "F-15 Eagle",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/9/93/F-15A-US.png/revision/latest/scale-to-width-down/541?cb=20220822222336",
+        "file":  "assets\\mecha\\F-15.png",
+        "bytes":  85272
+    },
+    {
+        "group":  "mecha",
+        "key":  "F-16",
+        "title":  "F-16 Fighting Falcon",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/b/b4/F-16_%28Lineart%29.png/revision/latest/scale-to-width-down/536?cb=20221004003359",
+        "file":  "assets\\mecha\\F-16.png",
+        "bytes":  98226
+    },
+    {
+        "group":  "mecha",
+        "key":  "F-18",
+        "title":  "F-18 Hornet",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/0/03/Atype_hornet.jpeg/revision/latest/scale-to-width-down/537?cb=20260917120147",
+        "file":  "assets\\mecha\\F-18.jpg",
+        "bytes":  63826
+    },
+    {
+        "group":  "mecha",
+        "key":  "F-22",
+        "title":  "F-22A Raptor",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/6/64/F-22a.png/revision/latest/scale-to-width-down/559?cb=20220222200306",
+        "file":  "assets\\mecha\\F-22.png",
+        "bytes":  103396
+    },
+    {
+        "group":  "mecha",
+        "key":  "MIG-21",
+        "title":  "MiG-21 Balalaika",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/4/44/J-8_color.jpg/revision/latest?cb=20120807170605",
+        "file":  "assets\\mecha\\MIG-21.jpg",
+        "bytes":  22540
+    },
+    {
+        "group":  "mecha",
+        "key":  "MIG-29",
+        "title":  "MiG-29 Lastochka",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/8/87/MiG-29_Total_Eclipse_Artbook.png/revision/latest/scale-to-width-down/546?cb=20160216063320",
+        "file":  "assets\\mecha\\MIG-29.png",
+        "bytes":  132568
+    },
+    {
+        "group":  "mecha",
+        "key":  "SU-27",
+        "title":  "Su-27 Zhuravlik",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/2/25/Carnivore_crane.png/revision/latest/scale-to-width-down/529?cb=20220823002946",
+        "file":  "assets\\mecha\\SU-27.png",
+        "bytes":  103466
+    },
+    {
+        "group":  "mecha",
+        "key":  "SU-47",
+        "title":  "Su-47 Berkut",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/3/3c/Golden_eagle.png/revision/latest/scale-to-width-down/525?cb=20220823003512",
+        "file":  "assets\\mecha\\SU-47.png",
+        "bytes":  73556
+    },
+    {
+        "group":  "mecha",
+        "key":  "TYPE-94",
+        "title":  "Type-94 Shiranui",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/6/61/Shiranui_ichihei.png/revision/latest/scale-to-width-down/595?cb=20130725091458",
+        "file":  "assets\\mecha\\TYPE-94.png",
+        "bytes":  125270
+    },
+    {
+        "group":  "mecha",
+        "key":  "TYPE-97",
+        "title":  "Type-97 Fubuki",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/8/89/Type97un.png/revision/latest/scale-to-width-down/568?cb=20220823005007",
+        "file":  "assets\\mecha\\TYPE-97.png",
+        "bytes":  96858
+    },
+    {
+        "group":  "mecha",
+        "key":  "TYPE-00",
+        "title":  "Type-00 Takemikazuchi",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/2/29/Type-00r.png/revision/latest/scale-to-width-down/562?cb=20220829182533",
+        "file":  "assets\\mecha\\TYPE-00.png",
+        "bytes":  86760
+    },
+    {
+        "group":  "mecha",
+        "key":  "MIRAGE-2000",
+        "title":  "Mirage 2000",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/f/f5/Mirage_2000_color_lineart.png/revision/latest?cb=20160229042501",
+        "file":  "assets\\mecha\\MIRAGE-2000.png",
+        "bytes":  24922
+    },
+    {
+        "group":  "mecha",
+        "key":  "EF-2000",
+        "title":  "EF-2000 Typhoon",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/1/1d/Typhoon_ja44.png/revision/latest/scale-to-width-down/612?cb=20130413121538",
+        "file":  "assets\\mecha\\EF-2000.png",
+        "bytes":  128786
+    },
+    {
+        "group":  "mecha",
+        "key":  "J-10",
+        "title":  "J-10",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/c/ca/J-10.jpg/revision/latest?cb=20120807172345",
+        "file":  "assets\\mecha\\J-10.jpg",
+        "bytes":  21952
+    },
+    {
+        "group":  "pilots",
+        "key":  "takeru",
+        "title":  "Shirogane Takeru",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/b/b6/Takeru_AF_School_Uniform.png/revision/latest/scale-to-width-down/334?cb=20150707234853",
+        "file":  "assets\\pilots\\takeru.png",
+        "bytes":  39344
+    },
+    {
+        "group":  "pilots",
+        "key":  "sumika",
+        "title":  "Kagami Sumika",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/4/47/Sumika_Extra_School_Uniform.png/revision/latest/scale-to-width-down/270?cb=20150708003510",
+        "file":  "assets\\pilots\\sumika.png",
+        "bytes":  52164
+    },
+    {
+        "group":  "pilots",
+        "key":  "meiya",
+        "title":  "Mitsurugi Meiya",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/8/8f/Meiya_Casual_Full_Body.png/revision/latest/scale-to-width-down/475?cb=20150701040656",
+        "file":  "assets\\pilots\\meiya.png",
+        "bytes":  51094
+    },
+    {
+        "group":  "pilots",
+        "key":  "kasumi",
+        "title":  "Yashiro Kasumi",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/7/75/Kasumi_AF_School_Uniform.png/revision/latest?cb=20150708004540",
+        "file":  "assets\\pilots\\kasumi.png",
+        "bytes":  48240
+    },
+    {
+        "group":  "pilots",
+        "key":  "kei",
+        "title":  "Ayamine Kei",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/b/b4/Ayamine_Casual_Full_Body.png/revision/latest/scale-to-width-down/223?cb=20150701063555",
+        "file":  "assets\\pilots\\kei.png",
+        "bytes":  34614
+    },
+    {
+        "group":  "pilots",
+        "key":  "miki",
+        "title":  "Tamase Miki",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/3/3e/Miki_School.png/revision/latest/scale-to-width-down/550?cb=20210913224329",
+        "file":  "assets\\pilots\\miki.png",
+        "bytes":  81172
+    },
+    {
+        "group":  "pilots",
+        "key":  "mikoto",
+        "title":  "Yoroi Mikoto",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/6/63/Mikoto_AF_Casual.png/revision/latest?cb=20150708005954",
+        "file":  "assets\\pilots\\mikoto.png",
+        "bytes":  47802
+    },
+    {
+        "group":  "pilots",
+        "key":  "yuuko",
+        "title":  "Kouzuki Yuuko",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/0/0e/Yuuko_Casual_Extra_Full_Body.png/revision/latest/scale-to-width-down/359?cb=20150706085430",
+        "file":  "assets\\pilots\\yuuko.png",
+        "bytes":  34836
+    },
+    {
+        "group":  "pilots",
+        "key":  "marimo",
+        "title":  "Jinguuji Marimo",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/b/b4/Marimo_Casual_Extra_Full_Body.png/revision/latest/scale-to-width-down/422?cb=20150706085415",
+        "file":  "assets\\pilots\\marimo.png",
+        "bytes":  40806
+    },
+    {
+        "group":  "pilots",
+        "key":  "chizuru",
+        "title":  "Sakaki Chizuru",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/d/d6/Chizuru_a11_01.png/revision/latest/scale-to-width-down/260?cb=20210913195600",
+        "file":  "assets\\pilots\\chizuru.png",
+        "bytes":  47154
+    },
+    {
+        "group":  "pilots",
+        "key":  "isumi",
+        "title":  "Isumi Michiru",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/2/24/Michiru_AF_Leisure.png/revision/latest/scale-to-width-down/264?cb=20150708025310",
+        "file":  "assets\\pilots\\isumi.png",
+        "bytes":  42366
+    },
+    {
+        "group":  "pilots",
+        "key":  "haruko",
+        "title":  "Kashiwagi Haruko",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/1/16/Kashiwagi_Haruko_Leisure_Full_Body.png/revision/latest/scale-to-width-down/304?cb=20150707025732",
+        "file":  "assets\\pilots\\haruko.png",
+        "bytes":  43450
+    },
+    {
+        "group":  "pilots",
+        "key":  "tsukuyomi",
+        "title":  "Tsukuyomi Mana",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/a/a6/Mana_Maid_Full_Body.png/revision/latest/scale-to-width-down/297?cb=20150702065612",
+        "file":  "assets\\pilots\\tsukuyomi.png",
+        "bytes":  50922
+    },
+    {
+        "group":  "pilots",
+        "key":  "akane",
+        "title":  "Suzumiya Akane",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/7/79/Akane_AF_Casual.png/revision/latest?cb=20150708020242",
+        "file":  "assets\\pilots\\akane.png",
+        "bytes":  49846
+    },
+    {
+        "group":  "org",
+        "key":  "un",
+        "title":  "United Nations",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/b/ba/Alliance_of_humanity.png/revision/latest/scale-to-width-down/900?cb=20121129061650",
+        "file":  "assets\\org\\un.png",
+        "bytes":  84536
+    },
+    {
+        "group":  "org",
+        "key":  "alt4",
+        "title":  "Alternative IV",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/5/50/Alternative_Iv.png/revision/latest?cb=20110904201407",
+        "file":  "assets\\org\\alt4.png",
+        "bytes":  53958
+    },
+    {
+        "group":  "org",
+        "key":  "beta",
+        "title":  "BETA",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/9/97/Warrior.png/revision/latest/scale-to-width-down/900?cb=20160106192141",
+        "file":  "assets\\org\\beta.png",
+        "bytes":  67054
+    },
+    {
+        "group":  "org",
+        "key":  "yokohama",
+        "title":  "Yokohama Base",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/7/7a/Hive_city.png/revision/latest?cb=20121228065645",
+        "file":  "assets\\org\\yokohama.png",
+        "bytes":  90428
+    },
+    {
+        "group":  "bg",
+        "key":  "yokohama",
+        "title":  "Yokohama Base",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/7/7a/Hive_city.png/revision/latest?cb=20121228065645",
+        "file":  "assets\\bg\\yokohama.png",
+        "bytes":  90428
+    },
+    {
+        "group":  "bg",
+        "key":  "beta",
+        "title":  "BETA",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/9/97/Warrior.png/revision/latest/scale-to-width-down/900?cb=20160106192141",
+        "file":  "assets\\bg\\beta.png",
+        "bytes":  67054
+    },
+    {
+        "group":  "bg",
+        "key":  "lucifer",
+        "title":  "Operation Lucifer",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/4/41/OperationLucifer.jpg/revision/latest?cb=20220822131145",
+        "file":  "assets\\bg\\lucifer.jpg",
+        "bytes":  20660
+    },
+    {
+        "group":  "beta",
+        "key":  "heavy-laser",
+        "title":  "File:Heavy Laser Class BETA.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/7/78/Heavy_Laser_Class_BETA.png/revision/latest?cb=20151017092103",
+        "file":  "assets\\beta\\heavy-laser.png",
+        "bytes":  78578
+    },
+    {
+        "group":  "beta",
+        "key":  "carrier",
+        "title":  "File:Carrier Open.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/4/4f/Carrier_Open.png/revision/latest/scale-to-width-down/800?cb=20150724105253",
+        "file":  "assets\\beta\\carrier.png",
+        "bytes":  55374
+    },
+    {
+        "group":  "beta",
+        "key":  "warrior",
+        "title":  "File:Warrior Class BETA.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/3/30/Warrior_Class_BETA.png/revision/latest?cb=20151017092431",
+        "file":  "assets\\beta\\warrior.png",
+        "bytes":  59032
+    },
+    {
+        "group":  "beta",
+        "key":  "soldier",
+        "title":  "File:Soldier Class BETA.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/d/d6/Soldier_Class_BETA.png/revision/latest?cb=20151017093156",
+        "file":  "assets\\beta\\soldier.png",
+        "bytes":  75272
+    },
+    {
+        "group":  "beta",
+        "key":  "tank",
+        "title":  "File:Tank Class BETA.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/b/b7/Tank_Class_BETA.png/revision/latest?cb=20151017092354",
+        "file":  "assets\\beta\\tank.png",
+        "bytes":  75722
+    },
+    {
+        "group":  "beta",
+        "key":  "grappler",
+        "title":  "File:Grappler Class BETA Front.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/9/9b/Grappler_Class_BETA_Front.png/revision/latest/scale-to-width-down/800?cb=20151017091932",
+        "file":  "assets\\beta\\grappler.png",
+        "bytes":  103908
+    },
+    {
+        "group":  "beta",
+        "key":  "laser",
+        "title":  "File:Laser Class BETA Sprite.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/7/7e/Laser_Class_BETA_Sprite.png/revision/latest?cb=20151017092300",
+        "file":  "assets\\beta\\laser.png",
+        "bytes":  93132
+    },
+    {
+        "group":  "beta",
+        "key":  "fortress",
+        "title":  "File:Fort Class BETA Front.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/9/9c/Fort_Class_BETA_Front.png/revision/latest?cb=20151017091502",
+        "file":  "assets\\beta\\fortress.png",
+        "bytes":  111454
+    },
+    {
+        "group":  "beta",
+        "key":  "destroyer",
+        "title":  "File:Destroyer Class BETA Front.png",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/4/44/Destroyer_Class_BETA_Front.png/revision/latest/scale-to-width-down/800?cb=20151017091615",
+        "file":  "assets\\beta\\destroyer.png",
+        "bytes":  179750
+    },
+    {
+        "group":  "bg",
+        "key":  "scene1",
+        "title":  "BETA/Strains",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/3/30/Warrior_Class_BETA.png/revision/latest?cb=20151017092431",
+        "file":  "assets\\bg\\scene1.png",
+        "bytes":  59032
+    },
+    {
+        "group":  "bg",
+        "key":  "scene2",
+        "title":  "Operation 21st",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/9/90/In_the_land_of_mordor.png/revision/latest/scale-to-width-down/1000?cb=20120722122547",
+        "file":  "assets\\bg\\scene2.png",
+        "bytes":  57070
+    },
+    {
+        "group":  "bg",
+        "key":  "scene3",
+        "title":  "Operation Lucifer",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/4/41/OperationLucifer.jpg/revision/latest?cb=20220822131145",
+        "file":  "assets\\bg\\scene3.jpg",
+        "bytes":  20660
+    },
+    {
+        "group":  "bg",
+        "key":  "scene4",
+        "title":  "Operation Ouka",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/9/93/Ouka_Phase_1-3.png/revision/latest/scale-to-width-down/1000?cb=20160216073717",
+        "file":  "assets\\bg\\scene4.png",
+        "bytes":  74588
+    },
+    {
+        "group":  "bg",
+        "key":  "scene5",
+        "title":  "Yokohama Base Incident",
+        "source":  "https://static.wikia.nocookie.net/muvluv/images/0/04/Allied_assist.jpg/revision/latest/scale-to-width-down/1000?cb=20120714071317",
+        "file":  "assets\\bg\\scene5.jpg",
+        "bytes":  64604
+    }
+]

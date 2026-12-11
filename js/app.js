@@ -1,4 +1,4 @@
-// 应用入口：状态、路由、动作、事件/战斗集成
+﻿// 应用入口：状态、路由、动作、事件/战斗集成
 import * as State from './core/state.js';
 import * as U from './core/util.js';
 import { DATA } from './data/index.js';
@@ -190,21 +190,25 @@ function startBattle(enemy) {
   if (!BattleUI.openBattleModal) { autoBattle(); return; }
   BattleUI.openBattleModal(s, battle, {
     pickCard,
+    step: stepBattle,
     auto: () => { autoBattle(); },
     finish: finishBattle
   });
 }
 
-function pickCard(cardId) {
+function stepBattle(cardId) {
   const s = app.state;
-  if (!s.battle || !Battle.battleStep) return;
-  let r;
-  try { r = Battle.battleStep(s, s.battle, cardId); }
-  catch (e) { console.error(e); toast('结算失败：' + e.message, 'error'); return; }
-  if (r && r.done) { finishBattle(r.result || s.battle.result); return; }
+  if (!s.battle || !Battle.battleStep) return null;
+  try { return Battle.battleStep(s, s.battle, cardId); }
+  catch (e) { console.error(e); toast('结算失败：' + e.message, 'error'); return null; }
+}
+
+function pickCard(cardId) {
+  const r = stepBattle(cardId);
+  if (!r) return;
+  if (r.done) { finishBattle(r.result || app.state.battle.result); return; }
   if (BattleUI.renderBattle && BattleUI.openBattleModal) {
-    // 重开当前战斗界面（简单可靠）
-    BattleUI.openBattleModal(s, s.battle, { pickCard, auto: autoBattle, finish: finishBattle });
+    BattleUI.openBattleModal(app.state, app.state.battle, { pickCard, step: stepBattle, auto: () => autoBattle(), finish: finishBattle });
   }
 }
 
@@ -248,6 +252,8 @@ function showEvent(ev) {
   const id = typeof ev === 'string' ? ev : ev && ev.id;
   const data = (typeof ev === 'object' && ev.title) ? ev : (DATA.events || []).find(e => e.id === id);
   if (!data) return;
+  // 新 UI：视觉小说式事件弹窗（左立绘/场景，右对话框+选项）
+  if (Screens.openEventModal) { Screens.openEventModal(s, data, actions); return; }
   const choices = data.choices || [];
   const body = `<div class="event-text">${esc(data.text || '')}</div>
     <div class="hr"></div>
@@ -371,7 +377,7 @@ function upgradeFacility(key) {
 }
 function accelerateTech(nodeId) {
   const s = app.state;
-  try { Tech.accelerate(s, nodeId); } catch (e) { console.error(e); toast('加速失败', 'error'); return; }
+  try { Tech.accelerate(s, nodeId, Math.min(25, Number(s.resources.DATA) || 0)); } catch (e) { console.error(e); toast('加速失败', 'error'); return; }
   render(); State.saveGame(s);
 }
 function equipWeapon(unitId, slotId, weaponId) {
@@ -544,3 +550,5 @@ boot().catch(e => {
   const screen = document.getElementById('screen');
   if (screen) screen.innerHTML = `<div class="panel"><h3 class="panel-title">启动失败</h3><pre style="white-space:pre-wrap" class="small">${esc(String(e && e.stack || e))}</pre></div>`;
 });
+
+

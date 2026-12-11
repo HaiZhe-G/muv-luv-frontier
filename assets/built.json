@@ -1,0 +1,151 @@
+{
+ "sprites": {
+  "mecha": {
+   "EF-2000": [
+    172,
+    260
+   ],
+   "F-14": [
+    151,
+    260
+   ],
+   "F-15": [
+    156,
+    260
+   ],
+   "F-16": [
+    155,
+    260
+   ],
+   "F-18": [
+    159,
+    260
+   ],
+   "F-22": [
+    161,
+    260
+   ],
+   "F-4": [
+    170,
+    260
+   ],
+   "F-5": [
+    149,
+    260
+   ],
+   "J-10": [
+    159,
+    260
+   ],
+   "MIG-21": [
+    173,
+    260
+   ],
+   "MIG-29": [
+    160,
+    260
+   ],
+   "MIRAGE-2000": [
+    149,
+    260
+   ],
+   "SU-27": [
+    153,
+    260
+   ],
+   "SU-47": [
+    152,
+    260
+   ],
+   "TYPE-00": [
+    162,
+    260
+   ],
+   "TYPE-82": [
+    179,
+    260
+   ],
+   "TYPE-94": [
+    168,
+    260
+   ],
+   "TYPE-97": [
+    164,
+    260
+   ]
+  },
+  "beta": {
+   "carrier": [
+    402,
+    230
+   ],
+   "destroyer": [
+    248,
+    230
+   ],
+   "fortress": [
+    238,
+    230
+   ],
+   "grappler": [
+    277,
+    230
+   ],
+   "heavy-laser": [
+    181,
+    230
+   ],
+   "laser": [
+    198,
+    230
+   ],
+   "soldier": [
+    183,
+    230
+   ],
+   "tank": [
+    268,
+    230
+   ],
+   "warrior": [
+    103,
+    230
+   ]
+  }
+ },
+ "portraits": {
+  "akane": "assets/portraits/akane.png",
+  "chizuru": "assets/portraits/chizuru.png",
+  "cui": "assets/portraits/cui.png",
+  "haruko": "assets/portraits/haruko.png",
+  "isumi": "assets/portraits/isumi.png",
+  "kasumi": "assets/portraits/kasumi.png",
+  "kei": "assets/portraits/kei.png",
+  "marimo": "assets/portraits/marimo.png",
+  "meiya": "assets/portraits/meiya.png",
+  "miki": "assets/portraits/miki.png",
+  "mikoto": "assets/portraits/mikoto.png",
+  "sagiri": "assets/portraits/sagiri.png",
+  "sumika": "assets/portraits/sumika.png",
+  "takeru": "assets/portraits/takeru.png",
+  "tsukuyomi": "assets/portraits/tsukuyomi.png",
+  "walken": "assets/portraits/walken.png",
+  "yuuko": "assets/portraits/yuuko.png"
+ },
+ "scenes": {
+  "battle_field": "assets/scenes/battle_field.jpg",
+  "battle_field2": "assets/scenes/battle_field2.jpg",
+  "hive": "assets/scenes/hive.jpg",
+  "space": "assets/scenes/space.jpg",
+  "base_map": "assets/scenes/base_map.jpg",
+  "hangar": "assets/scenes/hangar.jpg",
+  "tactical": "assets/scenes/tactical.jpg",
+  "warrior": "assets/scenes/warrior.jpg"
+ },
+ "icons": {
+  "un": "assets/icons/un.jpg",
+  "alt4": "assets/icons/alt4.jpg",
+  "beta": "assets/icons/beta.jpg",
+  "yokohama": "assets/icons/yokohama.jpg"
+ }
+}
