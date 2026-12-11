@@ -1,4 +1,4 @@
-// 真实浏览器整合测试：8 页 + 战斗可视化 + 自动结算 + 返回
+﻿// 真实浏览器整合测试：8 页 + 战斗可视化 + 自动结算 + 返回
 import fs from 'node:fs';
 const CDP = process.argv[2] || 'http://127.0.0.1:9333';
 const URL_ = process.argv[3] || 'http://127.0.0.1:8123/';
@@ -19,8 +19,8 @@ ws.addEventListener('message', ev => {
 await new Promise(r => ws.addEventListener('open', r, { once: true }));
 const ev = async (expr, aw = false) => { const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: aw }); return r.result?.value; };
 const wait = sleep;
-await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable'); await send('Network.enable');
-await send('Page.navigate', { url: URL_ }); await wait(2500);
+await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable'); await send('Network.enable'); await send('Network.setCacheDisabled', { cacheDisabled: true });
+await send('Page.navigate', { url: URL_ + (URL_.includes('?') ? '&' : '?') + 'cb=' + Date.now() }); await wait(2500);
 await ev('localStorage.clear()'); await send('Page.reload'); await wait(3000);
 const out = { url: URL_, boot: null, tabs: [], battle: null, result: null, errors, consoleErrors, badReq };
 out.boot = await ev(`(()=>{const g=window.__GAME__;const s=g&&g.state;return s?{ok:true,year:s.year,week:s.week,units:s.units.length,pilots:s.pilots.length,grade:(document.querySelector('#top-grade')||{}).innerText}:{ok:false,body:document.body.innerText.slice(0,200)}})()`);
@@ -32,16 +32,29 @@ for (const tab of ['overview', 'pilots', 'mecha', 'formation', 'base', 'fronts',
 await ev(`window.__GAME__.actions.startBattle({})`); await wait(2200);
 out.battle = await ev(`(()=>{const b=document.querySelector('.btv');if(!b)return{ok:false};
   const imgs=[...document.querySelectorAll('.btv img')];
-  return {ok:true, units:document.querySelectorAll('.btv-unit,.btv-unit-card,.btv-side-unit').length,
+  return {ok:true, briefing:!!document.querySelector('#btv-enter'),
+    units:document.querySelectorAll('.btv-unit,.btv-unit-card,.btv-side-unit').length,
     imgs:imgs.length, loaded:imgs.filter(i=>i.complete&&i.naturalWidth>0).length,
+    compare:document.querySelectorAll('[data-cmp-val]').length,
     hand:document.querySelectorAll('.btv-card').length,
     text:document.querySelector('.btv')?.innerText.slice(0,120)};})()`);
+await send('Page.captureScreenshot', { format: 'png' }).then(r => fs.writeFileSync('_shot_battle_briefing.png', Buffer.from(r.data, 'base64')));
+// 进入战术选择：8 张手牌 + 来源 + tooltip
+await ev(`document.querySelector('#btv-enter')?.click()`); await wait(600);
+out.hand = await ev(`(()=>{const cards=[...document.querySelectorAll('.btv-card')];
+  const first=cards[0];
+  if(first) first.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));
+  return {count:cards.length, sources:cards.map(c=>c.innerText.match(/装备|职阶|通用/)?.[0]||''),
+    special:cards.filter(c=>c.classList.contains('special')).length,
+    tip:document.querySelector('.btv-card-tip')?.innerText.slice(0,160)||''};})()`);
+await send('Page.captureScreenshot', { format: 'png' }).then(r => fs.writeFileSync('_shot_battle_hand.png', Buffer.from(r.data, 'base64')));
+await ev(`document.querySelector('[data-card]')?.dispatchEvent(new MouseEvent('mouseleave',{bubbles:true}))`);
 await send('Page.captureScreenshot', { format: 'png' }).then(r => fs.writeFileSync('_shot_battle.png', Buffer.from(r.data, 'base64')));
 // 关动画 + 自动
 await ev(`document.querySelector('#btv-fast')?.click()`); await wait(300);
 await ev(`document.querySelector('#btv-auto')?.click()`);
 let resultReady = false;
-for (let i = 0; i < 90; i++) {
+for (let i = 0; i < 180; i++) {
   await wait(1000);
   resultReady = await ev(`!!document.querySelector('#btv-return')`);
   if (resultReady) break;
@@ -61,3 +74,6 @@ await send('Page.captureScreenshot', { format: 'png' }).then(r => fs.writeFileSy
 out.errors = errors; out.consoleErrors = consoleErrors; out.badReq = [...new Set(badReq)];
 console.log(JSON.stringify(out, null, 2));
 ws.close(); process.exit(0);
+
+
+

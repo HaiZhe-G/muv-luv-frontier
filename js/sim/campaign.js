@@ -1,18 +1,39 @@
 // 战役周循环：推进一周 / 选战线 / 战后结算 / 固定战斗日程 / 随机事件（纯逻辑，不碰 DOM）
-// 依据：docs/SPEC.md §1/§2/§3/§9；讨论稿 07 §2.3（固定赛事 6—10 场/年）、11 §4/§6（周经济、
+// 依据：docs/SPEC.md §1/§2/§3/§9；讨论稿 07 §2.3（固定作战 6—10 场/年）、11 §4/§6（周经济、
 // 月拨 6,000→14,000 kCR）、12 §2.1（8 资源、月结）、14 §8（无失败，全灭→重建）。
-import { clamp, ri, rng, pick, weightedPick, dateLabel, SEATS } from '../core/util.js';
+import { clamp, ri, rng, pick, weightedPick, dateLabel, SEATS, STAT_KEYS } from '../core/util.js';
 import { log, addRes, getPilot, getUnit, dateStr, recruitPilot } from '../core/state.js';
 import { DATA } from '../data/index.js';
 import { trainWeek } from './training.js';
 import { resourceTick, repairTick } from './base.js';
 import { techTick } from './tech.js';
-import { createUnit, autoAssign } from './mecha.js';
+import {
+  createUnit, autoAssign, pilotFitForDuty, clearStaleAssignments, fillVacantSeats
+} from './mecha.js';
 
 const START_YEAR = 1974;
 const END_YEAR = 2001;
 
-// 赛事奖励档位（kCR，12 唯一源；11 §9.1）
+// ============================================================
+// P0 死亡螺旋 / 人事 / 重建 / 经济 参数（BALANCE_BATTLE.md §2.11 R1/R10）
+// ============================================================
+export const P0 = Object.freeze({
+  CADET_GRAD_WEEKS: 8,      // 学员训练满 8 周可转正（R1：训练/周数通道）
+  CADET_GRAD_STATS: 8,      // 转正最低平均属性（初始新兵约 7）
+  CADET_MAX_WEEKS: 16,      // 最长学制：成绩再差也会毕业，保证 12 席可补满
+  ROSTER_TARGET: 12,        // 目标在役机师（9 席 + 3 预备）
+  PILOT_ROSTER_CAP: 24,     // 机师池上限（含学员）
+  RECRUIT_CR: 1200,         // 自动招生费用（UI 手动招募 1500）
+  RECRUIT_GAP_WEEKS: 2,     // 自动招生最小间隔
+  REBUILD_BASE_CR: 3000,    // 重建后基地保底资金（R10：8000→3000）
+  REBUILD_RECRUIT_CR: 600,  // 重建征召新兵的人均费用
+  DEATH_PER_BATTLE: 2,      // 单场阵亡上限，超出转重伤（R1）
+  DEATH_PER_YEAR: 2,        // 每年阵亡上限，超出转长期重伤
+  STORY_PROTECT: 0.5,       // 每年 1 次“剧情保护/紧急抢救”成功改写死亡的概率
+  DEATH_COMP_CR: 320        // 每名阵亡抚恤（kCR，按年代通胀）
+});
+
+// 作战奖励档位（kCR，12 唯一源；11 §9.1）
 export const GRADE_REWARD = {
   S: { CR: 800, SUP: 60, PART: 3, REP: 5, DATA: 11 },
   A: { CR: 500, SUP: 40, PART: 2, REP: 3, DATA: 8 },
@@ -110,7 +131,7 @@ export function buildScheduleForYear(state, year) {
   return out;
 }
 
-// 保证当前年份已有赛程
+// 保证当前年份已有作战日程
 export function ensureSchedule(state) {
   if (!Array.isArray(state.battleSchedule)) state.battleSchedule = [];
   const has = state.battleSchedule.some(m => m && Number(m.year) === Number(state.year));
@@ -118,13 +139,13 @@ export function ensureSchedule(state) {
   return state.battleSchedule;
 }
 
-// 当前周是否有未打完的固定赛事
+// 当前周是否有未打完的固定作战
 export function currentMission(state) {
   const list = ensureSchedule(state);
   return list.find(m => m && Number(m.year) === Number(state.year) && Number(m.week) === Number(state.week) && !m.done) || null;
 }
 
-// 敌方集群池：按赛事级别从 DATA.enemies 取 3—5 种集群模板（05 §7：BETA 与人类同构、9 席 + 3 预备）
+// 敌方集群池：按作战级别从 DATA.enemies 取 3—5 种集群模板（05 §7：BETA 与人类同构、9 席 + 3 预备）
 function enemyPoolForGrade(list, grade, h) {
   if (!list.length) return [];
   const byId = (id) => list.find(e => e && e.id === id);
@@ -180,7 +201,7 @@ export function makeEnemy(state, mission) {
   };
 }
 
-// 下一次固定赛事（用于 UI 提示）。返回 {year, week, grade, ...} 或 null
+// 下一次固定作战（用于 UI 提示）。返回 {year, week, grade, ...} 或 null
 export function nextBattleWeek(state) {
   const list = ensureSchedule(state);
   const cur = absWeek(state.year, state.week);
@@ -336,46 +357,110 @@ export function chooseEvent(state, eventId, choiceIndex = 0) {
   return { ok: true, eventId, choice: Number(choiceIndex) || 0, applied, text: choice.text || '' };
 }
 
-// 空缺席位/预备自动补位（只补空位，不覆盖玩家手动编成）
-function fillVacantSeats(state) {
-  if (!state.seats || !Array.isArray(state.units)) return;
-  const used = new Set([
-    ...Object.values(state.seats).filter(Boolean),
-    ...(Array.isArray(state.reserves) ? state.reserves : [])
-  ]);
-  const ready = state.units.filter(u => u && u.status === 'ready' && !u.seat && !used.has(u.id));
-  const idlePilots = (state.pilots || []).filter(p => p && p.status === 'active' && !p.mechId);
-  let pi = 0;
-  for (const seat of SEATS) {
-    if (state.seats[seat]) continue;
-    if (!ready.length) break;
-    const u = ready.shift();
-    state.seats[seat] = u.id;
-    u.seat = seat;
-    if (!u.pilotId && idlePilots[pi]) {
-      const p = idlePilots[pi++];
-      p.mechId = u.id; p.seat = seat; u.pilotId = p.id;
-    }
-  }
-  if (!Array.isArray(state.reserves)) state.reserves = [];
-  while (state.reserves.length < 3 && ready.length) {
-    const u = ready.shift();
-    u.seat = null;
-    state.reserves.push(u.id);
-    if (!u.pilotId && idlePilots[pi]) {
-      const p = idlePilots[pi++];
-      p.mechId = u.id; p.seat = null; u.pilotId = p.id;
-    }
-  }
+// ============================================================
+// 人事：学员转正 / 自动招生 / 编成整备（P0 死亡螺旋修复）
+// 设计：R1「学员完成 N 周训练/实战后 active」+「重伤机师限制出击」+「12 席可补满」
+// ============================================================
+
+function livingPilots(state) {
+  return (state.pilots || []).filter(p => p && p.status !== 'dead' && p.status !== 'retired');
 }
 
-// 兜底编成：新开局 state.newGame 只建单位不派机师，首次推进时自动派机
-function ensureCrewed(state) {
-  if (!Array.isArray(state.units) || !state.units.length) return;
-  if (!Array.isArray(state.pilots) || !state.pilots.length) return;
-  const hasCrew = state.units.some(u => u && u.pilotId);
-  if (hasCrew) return;
-  try { autoAssign(state); } catch (e) { /* 编成失败不阻塞周循环 */ }
+function activePilots(state) {
+  return (state.pilots || []).filter(p => p && p.status === 'active');
+}
+
+function pilotAvgStats(p) {
+  if (!p || !p.stats) return 0;
+  let s = 0;
+  for (const k of STAT_KEYS) s += Number(p.stats[k]) || 0;
+  return s / STAT_KEYS.length;
+}
+
+// 学员转正：状态改 active，保留训练成果，清除“学员”标记与席位归属
+export function promoteCadet(state, p, reason = '训练期满') {
+  if (!state || !p || p.status !== 'cadet') return false;
+  if (Number(p.injuryWeeks) > 0) return false;
+  p.status = 'active';
+  p.cadetWeeks = Math.max(Number(p.cadetWeeks) || 0, P0.CADET_GRAD_WEEKS);
+  p.wasCadet = false;
+  if (!p.mechId) p.seat = null;
+  log(state, `${p.name} 学员转正（${reason}），正式入列战术机部队。`, 'personnel');
+  return true;
+}
+
+// 每周人事：学员累计训练周数 → 转正判定。返回本周转正名单。
+// 通道 1（训练/周数）：满 8 周且平均属性 >= 8；通道 2（保底）：满 16 周强制毕业。
+export function cadetTick(state) {
+  const out = { graduated: [] };
+  if (!state || !Array.isArray(state.pilots)) return out;
+  for (const p of state.pilots) {
+    if (!p || p.status !== 'cadet') continue;
+    if (Number(p.injuryWeeks) > 0) continue; // 养伤周不计训练
+    p.cadetWeeks = Math.max(0, Number(p.cadetWeeks) || 0) + 1;
+    const avg = pilotAvgStats(p);
+    if (p.cadetWeeks >= P0.CADET_GRAD_WEEKS && avg >= P0.CADET_GRAD_STATS) {
+      if (promoteCadet(state, p, `训练 ${p.cadetWeeks} 周、平均属性 ${avg.toFixed(1)}`)) out.graduated.push(p.id);
+    } else if (p.cadetWeeks >= P0.CADET_MAX_WEEKS) {
+      if (promoteCadet(state, p, `满 ${P0.CADET_MAX_WEEKS} 周学制`)) out.graduated.push(p.id);
+    }
+  }
+  return out;
+}
+
+// 自动招生：在役+在校不足 12 时补充学员（花 CR）；机师缺口导致 9 席都填不满时紧急征召（免费）。
+export function recruitTick(state) {
+  if (!state || !Array.isArray(state.pilots)) return 0;
+  state.flags = state.flags || {};
+  const abs = absWeek(state.year, state.week);
+  const last = Number(state.flags.lastRecruitAbs);
+  if (Number.isFinite(last) && abs - last < P0.RECRUIT_GAP_WEEKS) return 0;
+  const active = activePilots(state).length;
+  const cadets = state.pilots.filter(p => p && p.status === 'cadet').length;
+  const want = P0.ROSTER_TARGET - (active + cadets);
+  if (want <= 0) return 0;
+  if (livingPilots(state).length >= P0.PILOT_ROSTER_CAP) return 0;
+  const infl = 1 + 0.045 * Math.max(0, Number(state.year) - 1975);
+  const cost = Math.round(P0.RECRUIT_CR * infl);
+  const emergency = active < 9; // 连 9 席都填不满：先保命
+  let made = 0;
+  for (let i = 0; i < Math.min(2, want); i++) {
+    const canPay = (Number(state.resources.CR) || 0) >= cost;
+    if (!canPay && !emergency) break;
+    if (canPay) addRes(state, 'CR', -cost);
+    const p = recruitPilot(state, null);
+    if (!p) break;
+    p.status = 'cadet';
+    p.cadetWeeks = canPay ? 0 : 3; // 紧急征召压缩基础训练
+    p.age = 17 + ri(state, 0, 2);
+    p.bornYear = Number(state.year) - Number(p.age);
+    made++;
+    log(state, canPay
+      ? `招募学员 ${p.name}（${cost} kCR）。`
+      : `紧急征召 ${p.name} 补充兵员（军费拮据，免招募费）。`, 'personnel');
+  }
+  if (made) state.flags.lastRecruitAbs = abs;
+  return made;
+}
+
+// 编成整备（开战前/每周调用）：
+// 1) 清理死亡/重伤/退役机师与不可出击机体；2) 可出击机师 < 9 时紧急转正学员；
+// 3) 用 ready 机体与可用预备顶上空席（伤员/阵亡不会导致空席崩溃）。
+export function ensureLineup(state) {
+  if (!state || !Array.isArray(state.units)) return { seats: 0, reserves: 0 };
+  if (!Array.isArray(state.pilots)) state.pilots = [];
+  clearStaleAssignments(state);
+  let fit = state.pilots.filter(pilotFitForDuty);
+  if (fit.length < 9) {
+    const cadets = state.pilots
+      .filter(p => p && p.status === 'cadet' && !(Number(p.injuryWeeks) > 0))
+      .sort((a, b) => (Number(b.cadetWeeks) || 0) - (Number(a.cadetWeeks) || 0) || pilotAvgStats(b) - pilotAvgStats(a));
+    while (fit.length < 9 && cadets.length) {
+      promoteCadet(state, cadets.shift(), '战前紧急转正');
+      fit = state.pilots.filter(pilotFitForDuty);
+    }
+  }
+  return fillVacantSeats(state);
 }
 
 // 推进一周：
@@ -392,10 +477,24 @@ export function advanceWeek(state) {
   state.stats.weeks = num(state.stats.weeks);
   if (!state.flags) state.flags = {};
 
-  // 兜底：若开局未派机师上机（state.newGame 不自动配人），首次推进时自动编成一次
-  ensureCrewed(state);
-  // 战后/损失后：空缺席位与预备自动补位（只补空位）
-  fillVacantSeats(state);
+  // ---- 每周人事/整备（P0）：学员周数→转正、补员、伤员下机、预备顶空席 ----
+  const abs = absWeek(state.year, state.week);
+  let personnel = { graduated: [], recruited: 0 };
+  if (state.flags.lastPersonnelAbs !== abs) {
+    const grad = cadetTick(state);
+    const recruited = recruitTick(state);
+    personnel = { graduated: grad.graduated, recruited };
+    state.flags.lastPersonnelAbs = abs;
+    if (graduateCount(personnel)) out.log.push(`本周 ${graduateCount(personnel)} 名学员转正。`);
+    if (recruited) out.log.push(`本周招收 ${recruited} 名学员。`);
+  }
+  ensureLineup(state);
+  // 无任何活着的机师 → 立即重建（绝不允许 0 机师）
+  if (!livingPilots(state).length) {
+    rebuildArmy(state, { reason: '兵员耗尽' });
+    out.log.push('部队机师全数损失，启动重建程序。');
+  }
+  out.personnel = personnel;
 
   // 终局保护
   if (state.flags.campaignEnd) {
@@ -405,7 +504,7 @@ export function advanceWeek(state) {
 
   const mission = currentMission(state);
 
-  // ---- 比赛周：整周被战斗占用（07 §2.3.4） ----
+  // ---- 作战周：整周被战斗占用（07 §2.3.4） ----
   // 同一周被再次推进（玩家在确认框里点了"暂避"）→ 视为回避：声望 −3，日程记为已过，继续普通周。
   if (mission) {
     const dueKey = absWeek(state.year, state.week);
@@ -413,6 +512,8 @@ export function advanceWeek(state) {
     if (!alreadyDue) {
       const repair = repairTick(state);
       const tech = techTick(state);
+      // 维修/治疗后重新整备：新修好的机体与康复机师顶上空席
+      ensureLineup(state);
       if (Number(state.week) % 4 === 0) out.month = resourceTick(state);
       out.battleDue = true;
       out.mission = mission;
@@ -435,7 +536,10 @@ export function advanceWeek(state) {
   }
 
   // ---- 普通周 ----
-  const report = { train: trainWeek(state), repair: repairTick(state), tech: techTick(state) };
+  const train = trainWeek(state);
+  const repair = repairTick(state);
+  const tech = techTick(state);
+  const lineup = ensureLineup(state);
 
   // 月结算（W4/8/…/48；12 §2.8）
   if (Number(state.week) % 4 === 0) out.month = resourceTick(state);
@@ -447,17 +551,21 @@ export function advanceWeek(state) {
   // 日期推进
   stepDate(state);
 
-  const gains = report.train.gains || [];
+  const gains = train.gains || [];
   if (gains.length) {
-    out.log.push(`本周训练：${gains.length} 项属性成长，${report.train.trained} 名机师有成长。`);
+    out.log.push(`本周训练：${gains.length} 项属性成长，${train.trained} 名机师有成长。`);
   }
-  out.report = report;
+  out.report = { train, repair, tech, lineup };
   out.year = state.year;
   out.week = state.week;
   return out;
 }
 
-// 日期 +1 周；年末处理换年/年龄/退役/新赛程
+function graduateCount(personnel) {
+  return Array.isArray(personnel && personnel.graduated) ? personnel.graduated.length : 0;
+}
+
+// 日期 +1 周；年末处理换年/年龄/退役/新年度作战日程
 function stepDate(state) {
   if (Number(state.year) >= END_YEAR && Number(state.week) >= 52) {
     state.flags.campaignEnd = true;
@@ -492,9 +600,14 @@ function onNewYear(state) {
       log(state, `${p.name}（${p.age} 岁）退役。`, 'personnel');
     }
   }
-  // 新年度赛程（历史不可改写：S 级由年份决定）
+  // 新年度作战日程（历史不可改写：S 级由年份决定）
   state.battleSchedule = buildScheduleForYear(state, state.year);
   state.flags.activeMission = null;
+  // 退役/调离后重新整备，避免空席带到下一年
+  ensureLineup(state);
+  // 新年度阵亡配额重置
+  state.flags.deathYear = state.year;
+  state.flags.deathYearCount = 0;
 }
 
 function unassignPilot(state, p) {
@@ -526,26 +639,42 @@ export function chooseFront(state, frontId) {
 }
 
 // 解析战斗引擎（js/sim/battle.js）的输出。battle.js 在单位副本上战斗，
-// result.playerUnits / battle.units.player 才是真实战损；result 结构：
-// { winner:'player'|'enemy'|'draw', kills:{player,enemy}, deaths:{player,enemy},
-//   injured:{player,enemy}, player:{destroyed,...}, playerUnits:[{id,hp,destroyed,pilotOutcomeType}],
+// result.playerUnits / battle.units.player 才是真实战损；兼容新版/旧版 result：
+// { winner:'player'|'enemy'|'draw', type:'collapse'|'annihilation'|'decision', collapse,
+//   rounds, innings, kills:{player,enemy}, deaths:{player,enemy}, player:{alive,destroyed,...},
+//   playerUnits:[{id,hp,destroyed,present,pilotId,pilotOutcomeType}],
 //   pilotOutcomes:[{pilotId,type:'dead'|'injured'|'survived'}] }
 function battleFacts(result, battle) {
   result = result || {};
   const facts = {
-    unitList: [], outcomes: [], kills: 0, lostCount: 0,
-    deadIds: [], injuredIds: [], winner: null
+    unitList: [], outcomes: [], kills: 0, lostCount: 0, aliveEnd: null,
+    deadIds: [], injuredIds: [], winner: null, type: '', collapseSide: null, rounds: 0
   };
   const pu = (Array.isArray(result.playerUnits) && result.playerUnits.length)
     ? result.playerUnits
     : (battle && battle.units && Array.isArray(battle.units.player) ? battle.units.player : []);
-  if (pu.length) facts.unitList = pu;
+  // 只保留真实机体（空席 id 为 null）；battle.units 的元素也含 id/空席标记
+  if (pu.length) facts.unitList = pu.filter(x => x && x.id);
 
   // 胜负
   if (result.win !== undefined) facts.winner = result.win ? 'player' : 'enemy';
   else if (result.victory !== undefined) facts.winner = result.victory ? 'player' : 'enemy';
   else if (result.winner !== undefined) facts.winner = String(result.winner);
   else if (typeof result.result === 'string') facts.winner = /win|victory|胜/i.test(result.result) ? 'player' : 'enemy';
+  if (facts.winner) {
+    const w = facts.winner.toLowerCase();
+    facts.winner = /player|我方|玩家|win/.test(w) ? 'player' : /draw|平/.test(w) ? 'draw' : 'enemy';
+  }
+
+  // 结束方式（新版 type/collapse；旧版可能没有）
+  const typeRaw = String(result.type || result.endType || result.end || '').toLowerCase();
+  facts.type = typeRaw;
+  if (['collapse', 'annihilation', 'decision', 'retreat'].includes(typeRaw)) facts.type = typeRaw;
+  const collapseRaw = result.collapse;
+  if (collapseRaw === 'player' || collapseRaw === 'enemy') facts.collapseSide = collapseRaw;
+  else if (collapseRaw === true) facts.collapseSide = facts.winner === 'player' ? 'enemy' : 'player';
+  else if (typeRaw === 'collapse') facts.collapseSide = facts.winner === 'player' ? 'enemy' : 'player';
+  facts.rounds = intField(result, ['rounds', 'innings'], 0);
 
   // 击坠数（我方击坠敌机）：result.kills.player 或 result.player.kills
   if (result.kills && typeof result.kills === 'object' && !Array.isArray(result.kills)) {
@@ -555,9 +684,30 @@ function battleFacts(result, battle) {
   } else {
     facts.kills = intField(result, ['kills', 'enemyKills', 'enemyDestroyed', 'destroyedEnemies'], 0);
   }
-  // 我方损失台数
-  if (result.player && typeof result.player === 'object') facts.lostCount = intField(result.player, ['destroyed', 'losses'], 0);
+
+  // 我方存活/损失：优先 result.player 的 alive，其次 unitList 实际统计
+  if (result.player && typeof result.player === 'object' && Number.isFinite(Number(result.player.alive))) {
+    facts.aliveEnd = Math.max(0, Math.round(Number(result.player.alive)));
+  }
+  let destroyedActual = 0;
+  if (facts.unitList.length) {
+    for (const u of facts.unitList) {
+      if (u.destroyed || (u.hp !== undefined && Number(u.hp) <= 0)) destroyedActual++;
+    }
+    if (facts.aliveEnd === null) {
+      facts.aliveEnd = facts.unitList.filter(u => u.present !== false && !u.destroyed && !(Number(u.hp) <= 0)).length;
+    }
+  }
+  if (result.player && typeof result.player === 'object') {
+    facts.lostCount = Math.max(facts.lostCount, intField(result.player, ['destroyed', 'losses'], 0));
+  }
   facts.lostCount = Math.max(facts.lostCount, intField(result, ['lostUnits', 'unitsLost', 'destroyedOwn'], 0));
+  // 以 unitList 的真实 destroyed 数为准（result.player.destroyed 会把开局空席也算成损失）
+  facts.lostCount = facts.unitList.length ? destroyedActual : facts.lostCount;
+  if (facts.aliveEnd === null) {
+    facts.aliveEnd = (battle && battle.units && Array.isArray(battle.units.player))
+      ? battle.units.player.filter(u => u && u.present && u.alive).length : 12;
+  }
 
   // 机师结局
   const raw = Array.isArray(result.pilotOutcomes) ? result.pilotOutcomes.slice() : [];
@@ -580,23 +730,38 @@ function battleFacts(result, battle) {
   return facts;
 }
 
-// 把战斗引擎导致的 HP/击毁同步回 state.units
+// 把战斗引擎导致的 HP/击毁同步回 state.units。
+// 设计：只有“单位损毁（hp≤0）”才退出编成（status=repair，逐周付费修复）；
+// 轻伤/中破保持 ready，可带伤出击（战斗引擎按当前 HP 结算），由 repairTick 逐周修复。
+// 这样“战后不再免费全修”就不会变成“每次战斗后半个部队消失”的维修雪崩。
 function applyUnitDamage(state, facts) {
+  if (!Array.isArray(state.units)) state.units = [];
   for (const pu of facts.unitList) {
     if (!pu || !pu.id) continue;
     const u = getUnit(state, pu.id);
     if (!u) continue;
-    if (Number(pu.maxHp) > 0) { u.maxHp = Number(pu.maxHp); u.hp = clamp(Number(u.hp), 0, u.maxHp); }
-    if (pu.hp !== undefined) u.hp = clamp(num(pu.hp), 0, num(u.maxHp));
-    if (pu.destroyed || num(u.hp) <= 0) { u.status = 'repair'; u.hp = 0; u.repairWeeks = Math.max(2, u.repairWeeks || 4); }
+    const maxHp = Math.max(1, Number(pu.maxHp) > 0 ? Number(pu.maxHp) : (Number(u.maxHp) || Number(u.hp) || 170));
+    u.maxHp = maxHp;
+    if (pu.hp !== undefined) u.hp = clamp(num(pu.hp), 0, maxHp);
+    const wrecked = pu.destroyed || num(u.hp) <= 0;
+    if (wrecked) {
+      u.status = 'repair';
+      u.hp = 0;
+      u.repairWeeks = Math.max(3, num(u.repairWeeks) || 0);
+      u.destroyedInBattle = true;
+    } else if (num(u.hp) < maxHp) {
+      // 轻微/中度损伤：保持 ready，记维修周数，回厂由 repairTick 处理
+      u.repairWeeks = Math.max(1, Math.ceil((maxHp - num(u.hp)) / maxHp * 6));
+    }
     if (pu.pilotId && !u.pilotId) u.pilotId = pu.pilotId;
   }
-  // 明确损毁但不在列表中的
-  if (facts.lostCount > 0) {
-    const aliveSeatUnits = (state.units || []).filter(u => u && u.seat && u.status !== 'destroyed' && num(u.hp) > 0);
-    const already = (state.units || []).filter(u => u && u.status === 'destroyed').length;
-    const need = Math.max(0, facts.lostCount - already);
-    for (const u of aliveSeatUnits.slice(0, need)) { u.status = 'destroyed'; u.hp = 0; }
+  // 战斗引擎没有提供 playerUnits 时，才用 lostCount 兜底标记损失
+  if (!facts.unitList.length && facts.lostCount > 0) {
+    const pooled = (state.units || []).filter(u => u && u.status === 'ready' && u.seat);
+    for (const u of pooled.slice(0, facts.lostCount)) {
+      u.status = 'repair'; u.hp = 0; u.repairWeeks = Math.max(3, num(u.repairWeeks) || 0);
+      u.destroyedInBattle = true;
+    }
   }
 }
 
@@ -620,66 +785,279 @@ function pickRandom(state, arr, n) {
   return out;
 }
 
-// 全灭重建：保留设施/科技/外交，在役机师与出击机体全损，新兵 + 基础配给重开（12 §2.7 / 14 §8#4）
-export function rebuildArmy(state) {
-  // 全灭重建：在役机师强制退役/调离（不额外计为阵亡），学员保留
-  for (const p of (state.pilots || [])) {
-    if (p && p.status !== 'cadet' && p.status !== 'retired' && p.status !== 'dead') {
-      p.status = 'retired'; p.mechId = null; p.seat = null;
-    }
+// 重建选型：优先当年代可用（≤ 当年、科技已解锁）且 12 台买得起的底盘；
+// 资金不足退回一代机。避免“重建后仍开 F-4 打 2001 年 BETA”导致的连续重建。
+function pickRebuildChassis(state, budget) {
+  const year = Number(state.year) || START_YEAR;
+  const nodes = (state.tech && state.tech.nodes) || {};
+  const pool = (DATA.mecha || [])
+    .filter(m => m && Number(m.year) <= year)
+    .sort((a, b) => (Number(b.year) - Number(a.year)) || (Number(b.gen) - Number(a.gen)) || (num(b.hp) - num(a.hp)));
+  for (const m of pool) {
+    const node = nodes[m.id];
+    if (node && node.unlocked === false) continue;
+    const cost = 800 + (Number(m.gen) || 1) * 900;
+    if (12 * cost <= budget) return m;
   }
+  return (DATA.mecha || []).find(m => m && m.id === 'F-4')
+    || (DATA.mecha || []).find(m => m && Number(m.gen) <= 1)
+    || (DATA.mecha || [])[0] || null;
+}
+
+// 重建（R1/R10）：保留设施/科技/外交与存活机师（阵亡/退役不变），
+// 机队重编为 12 台当年代可用机体，并把可出击机师补足到 12 —— 保证重建后不是 0 机师。
+// 重建真正花钱：机体采购 + 新兵征召；资金不足时基地保底 3000 kCR（不会破产）。
+export function rebuildArmy(state, opts = {}) {
+  if (!state || typeof state !== 'object') return false;
+  state.stats = state.stats || {};
+  state.flags = state.flags || {};
+  if (!state.resources) state.resources = {};
+  if (!Array.isArray(state.pilots)) state.pilots = [];
+  if (!Array.isArray(state.units)) state.units = [];
+  const year = Number(state.year) || START_YEAR;
+  const infl = 1 + 0.045 * Math.max(0, year - 1975);
+
+  // 1) 人员：阵亡/退役/调离保持；在役/学员/伤员保留（重建不等于清零养成）
+  for (const p of state.pilots) {
+    if (!p) continue;
+    if (p.status === 'dead' || p.status === 'retired') { p.mechId = null; p.seat = null; }
+  }
+
+  // 2) 机队重建：清空旧机，按预算买 12 台当年代机体
+  const budget = (Number(state.resources.CR) || 0) + P0.REBUILD_BASE_CR;
+  const chassis = pickRebuildChassis(state, budget);
+  state.units = [];
   state.seats = Object.fromEntries(SEATS.map(s => [s, null]));
   state.reserves = [];
-  state.units = [];
   state.battle = null;
-  // 新兵（12 §2.7.3：新兵 15 名）
-  for (let i = 0; i < 15; i++) {
+  const chassisCost = chassis ? 800 + (Number(chassis.gen) || 1) * 900 : 1700;
+  if (chassis) for (let i = 0; i < 12; i++) createUnit(state, chassis.id, chassis.nation);
+
+  // 3) 兵员补足：现存可出击机师不足 12 时征召新兵（直接 active，含基础训练），
+  //    保证重建后 9 席 + 3 预备全部有人，不会出现“0 机师空机”。
+  const activeBefore = state.pilots.filter(pilotFitForDuty).length;
+  const need = Math.max(0, P0.ROSTER_TARGET - activeBefore);
+  for (let i = 0; i < need; i++) {
     const p = recruitPilot(state, null);
-    if (p) { p.status = 'active'; p.age = 18; p.bornYear = Number(state.year) - 18; }
+    if (!p) break;
+    p.status = 'active';
+    p.age = 18 + ri(state, 0, 2);
+    p.bornYear = year - Number(p.age);
+    p.cadetWeeks = P0.CADET_GRAD_WEEKS;
+    p.wasCadet = false;
   }
-  // 12 台基础机体
-  const chassis = (DATA.mecha || []).find(m => m && m.id === 'F-4')
-    || (DATA.mecha || []).find(m => m && Number(m.gen) <= 1)
-    || (DATA.mecha || [])[0];
-  if (chassis) {
-    for (let i = 0; i < 12; i++) createUnit(state, chassis.id, chassis.nation); // createUnit 内部已 push
+
+  // 4) 重建费用：机体采购 + 新兵征召（按年代通胀）；先扣现有资金，再由基地保底
+  const wantCR = Math.round(12 * chassisCost * infl + need * P0.REBUILD_RECRUIT_CR * infl);
+  const pay = Math.min(num(state.resources.CR), wantCR);
+  if (pay > 0) addRes(state, 'CR', -pay);
+  if (num(state.resources.CR) < P0.REBUILD_BASE_CR) {
+    addRes(state, 'CR', P0.REBUILD_BASE_CR - num(state.resources.CR));
   }
-  // 基础配给
-  state.resources.CR = Math.max(num(state.resources.CR), 8000);
-  state.resources.SUP = Math.max(num(state.resources.SUP), 300);
-  state.resources.PART = Math.max(num(state.resources.PART), 80);
-  state.resources.POL = Math.max(num(state.resources.POL), 20);
-  state.stats = state.stats || {};
+  // 重建也消耗物资/备件
+  addRes(state, 'SUP', -Math.min(60, num(state.resources.SUP)));
+  addRes(state, 'PART', -Math.min(40, num(state.resources.PART)));
+  if (num(state.resources.SUP) < 150) addRes(state, 'SUP', 150 - num(state.resources.SUP));
+  if (num(state.resources.PART) < 40) addRes(state, 'PART', 40 - num(state.resources.PART));
+  state.resources.POL = Math.max(num(state.resources.POL), 10);
+
   state.stats.rebuilt = num(state.stats.rebuilt) + 1;
   state.flags.rebuild = true;
   state.flags.rebuildYear = state.year;
-  log(state, '部队全灭：启动重建程序。保留设施/科技/外交，新兵与基础机体重新编成。', 'story');
+  log(state, `部队重编（${opts.reason || '全灭重建'}）：${chassis ? chassis.name : '一代机'} ×12，` +
+    `新兵 +${need}（现有可出击 ${activeBefore}），费用约 ${wantCR} kCR。`, 'story');
   try { autoAssign(state); } catch (e) { /* 编成失败不阻塞重建 */ }
+  ensureLineup(state);
   return true;
 }
 
-// 战后结算：经验/击杀/数据/资源/伤亡/日程推进/重建判定
+// 战线崩溃后的紧急整备（“崩溃重建”）：把受损机体按加急费（约 1.5× 常规维修）当场修复，
+// 资金/备件不足的机体继续留厂。保证崩溃后建制仍在、不会退化成“2 台残机 + 空席”的死循环；
+// 与全量重建（rebuildArmy）区分：这里保留机体型号与机师养成，只花钱换时间。
+export function rebuildAfterCollapse(state, opts = {}) {
+  if (!state || typeof state !== 'object') return { ok: false, repaired: 0, recruits: 0, spentCR: 0, spentPART: 0, skipped: 0 };
+  state.flags = state.flags || {};
+  if (!state.resources) state.resources = {};
+  if (!Array.isArray(state.pilots)) state.pilots = [];
+  if (!Array.isArray(state.units)) state.units = [];
+  const year = Number(state.year) || START_YEAR;
+  const infl = 1 + 0.045 * Math.max(0, year - 1975);
+  let repaired = 0, spentCR = 0, spentPART = 0, skipped = 0;
+  const damaged = (state.units || [])
+    .filter(u => u && u.status !== 'destroyed' && (u.status === 'repair' || Number(u.hp) < Number(u.maxHp)))
+    .sort((a, b) => (Number(a.maxHp) - Number(a.hp)) - (Number(b.maxHp) - Number(b.hp)));
+  for (const u of damaged) {
+    const maxHp = Math.max(1, Number(u.maxHp) || 1);
+    const missing = Math.max(0, maxHp - Number(u.hp));
+    if (missing <= 0) { u.hp = maxHp; u.status = 'ready'; u.repairWeeks = 0; continue; }
+    // 加急维修：常规单价 1.6 → 2.4（1.5×），另加固定出动费
+    const crCost = Math.round((missing * 2.4 + 40) * infl);
+    const partCost = Math.max(1, Math.ceil(missing / 30));
+    if ((Number(state.resources.CR) || 0) < crCost || (Number(state.resources.PART) || 0) < partCost) {
+      skipped++;
+      continue;
+    }
+    addRes(state, 'CR', -crCost);
+    addRes(state, 'PART', -partCost);
+    spentCR += crCost; spentPART += partCost;
+    u.hp = maxHp; u.status = 'ready'; u.repairWeeks = 0; u.destroyedInBattle = false;
+    repaired++;
+  }
+  // 崩溃后若可出击机师不足 9 席，紧急转正/征召（不占用常规培养节奏）
+  let recruits = 0;
+  let fit = (state.pilots || []).filter(pilotFitForDuty).length;
+  if (fit < 9) {
+    const cadets = (state.pilots || [])
+      .filter(p => p && p.status === 'cadet' && !(Number(p.injuryWeeks) > 0))
+      .sort((a, b) => (Number(b.cadetWeeks) || 0) - (Number(a.cadetWeeks) || 0));
+    while (fit < 9 && cadets.length) {
+      if (promoteCadet(state, cadets.shift(), '战损后紧急补位')) fit++;
+    }
+    while (fit < 9 && livingPilots(state).length < P0.PILOT_ROSTER_CAP) {
+      const p = recruitPilot(state, null);
+      if (!p) break;
+      p.status = 'active';
+      p.age = 18 + ri(state, 0, 2);
+      p.bornYear = year - Number(p.age);
+      p.cadetWeeks = P0.CADET_GRAD_WEEKS;
+      fit++; recruits++;
+    }
+  }
+  state.stats = state.stats || {};
+  state.stats.emergency = num(state.stats.emergency) + 1;
+  ensureLineup(state);
+  log(state, `战线崩溃后紧急整备（${opts.reason || '战损恢复'}）：修复 ${repaired} 台（${spentCR} kCR / ${spentPART} 备件）` +
+    `${skipped ? `，${skipped} 台因资源不足继续留厂` : ''}${recruits ? `，紧急征召 ${recruits} 人` : ''}。`, 'story');
+  return { ok: true, repaired, recruits, spentCR, spentPART, skipped };
+}
+
+// 战后结算：经验/击杀/数据/资源/伤亡（含阵亡上限）/损伤入厂/重建判定/日程推进
+// P0 修复：① collapse/大损/存活≤2 进入重建流程（真正打光才全量重建，否则紧急整备）；
+// ② 战后不再免费全修（维修按周计费）；③ 阵亡受单场/年度上限约束（R1 目标 0.5—1.5/年）；
+// ④ 伤员禁止出击、空席由可用预备补位。
 export function finishBattle(state, result = {}, battle = null) {
   result = result || {};
   battle = battle || state.battle || null;
+  if (!state || typeof state !== 'object') return null;
+  state.stats = state.stats || { battles: 0, wins: 0, losses: 0, kills: 0, deaths: 0, rebuilt: 0, weeks: 0 };
+  state.flags = state.flags || {};
+  if (!state.resources) state.resources = {};
+  if (!Array.isArray(state.pilots)) state.pilots = [];
+  if (!Array.isArray(state.units)) state.units = [];
   const mission = currentMission(state) || state.flags.activeMission || null;
   const gradeRaw = String(result.grade || (battle && battle.grade) || (mission && mission.grade) || 'B').toUpperCase();
   const grade = GRADE_REWARD[gradeRaw] ? gradeRaw : 'B';
   const facts = battleFacts(result, battle);
-  const win = facts.winner === null ? true : facts.winner === 'player';
+  const win = facts.winner === 'player';
   const kills = facts.kills;
-  const inflation = 1 + 0.04 * (Number(state.year) - 1975);
+  const year = Number(state.year) || START_YEAR;
+  const inflation = 1 + 0.04 * (year - 1975);
   const reward = { ...(GRADE_REWARD[grade] || GRADE_REWARD.B) };
   const rewardCR = Math.round(reward.CR * inflation);
+  const medLv = clamp(num(state.base && state.base.facilities && state.base.facilities.medical) || 1, 1, 5);
 
   const pilotIds = collectPilotIds(state, result, battle);
-  // 战斗引擎在单位副本上结算：把 HP/击毁/机师结局同步回 state
+  // 战斗引擎在单位副本上结算：先把 HP/击毁同步回 state（毁伤入厂，待周维修）
+  for (const k of ['lostUnitIds', 'destroyedUnitIds']) {
+    if (Array.isArray(result[k])) {
+      for (const raw of result[k]) {
+        const u = getUnit(state, (raw && typeof raw === 'object') ? raw.id : raw);
+        if (u && u.status === 'ready') { u.status = 'repair'; u.hp = 0; u.repairWeeks = Math.max(3, num(u.repairWeeks)); }
+      }
+    }
+  }
   applyUnitDamage(state, facts);
+
   const summary = {
-    grade, win, kills, xp: 0,
+    grade, win, kills, xp: 0, type: facts.type || null, collapse: facts.collapseSide,
+    losses: facts.lostCount, alive: facts.aliveEnd, rounds: facts.rounds,
     reward: { CR: rewardCR, SUP: reward.SUP, PART: reward.PART, REP: 0, DATA: 0 },
-    dead: [], injured: [], unitsLost: 0, rebuilt: false, data: 0
+    dead: [], injured: [], unitsLost: 0, rebuilt: false, fullRebuild: false, data: 0, deathComp: 0,
+    rawDeaths: 0
   };
+
+  // ---- 阵亡：战斗引擎 pilotOutcomes 优先；带单场/年度上限（超出转重伤） ----
+  let deadIds = facts.deadIds.slice();
+  if (!deadIds.length) {
+    for (const k of ['deadPilotIds', 'deadIds']) {
+      if (Array.isArray(result[k]) && result[k].length) { deadIds = result[k].map(x => (x && typeof x === 'object') ? x.id : x); break; }
+    }
+  }
+  if (!deadIds.length) {
+    let deathCount = 0;
+    if (result.deaths && typeof result.deaths === 'object') deathCount = intField(result.deaths, ['player'], 0);
+    else deathCount = intField(result, ['deaths', 'dead'], 0);
+    if (deathCount > 0 && pilotIds.length) {
+      deadIds = pickRandom(state, pilotIds.filter(id => { const p = getPilot(state, id); return p && p.status !== 'dead'; }), deathCount);
+    }
+  }
+  if (state.flags.protectYear !== year) { state.flags.protectYear = year; state.flags.protectLeft = 1; }
+  if (state.flags.deathYear !== year) { state.flags.deathYear = year; state.flags.deathYearCount = 0; }
+  summary.rawDeaths = (deadIds || []).length;
+  let battleDeathBudget = P0.DEATH_PER_BATTLE;
+
+  const injurePilot = (p, weeks, reason) => {
+    p.wasCadet = p.status === 'cadet';
+    p.status = 'injured';
+    p.injuryWeeks = Math.max(Number(p.injuryWeeks) || 0, weeks);
+    p.mechId = null; p.seat = null;
+    for (const u of (state.units || [])) if (u && u.pilotId === p.id) u.pilotId = null;
+    summary.injured.push(p.id);
+    log(state, `${p.name} ${reason}（康复 ${Math.ceil(p.injuryWeeks)} 周）。`, 'injury');
+  };
+
+  for (const id of (deadIds || [])) {
+    const p = getPilot(state, id);
+    if (!p || p.status === 'dead' || p.status === 'retired') continue;
+    // 每年 1 次剧情保护/紧急抢救：按 STORY_PROTECT 概率把死亡改写为重伤
+    if (Number(state.flags.protectLeft) > 0) {
+      state.flags.protectLeft -= 1;
+      if (rng(state) < P0.STORY_PROTECT) {
+        injurePilot(p, 4 + ri(state, 1, 3), '本应阵亡，被剧情保护改写为重伤');
+        continue;
+      }
+    }
+    // 单场/年度阵亡上限：超出者经医疗后送改写为长期重伤（保证 0.5—1.5 阵亡/年）
+    if (battleDeathBudget <= 0 || num(state.flags.deathYearCount) >= P0.DEATH_PER_YEAR) {
+      injurePilot(p, 5 + ri(state, 1, 4), '阵亡判定经医疗后送改写为重伤');
+      continue;
+    }
+    battleDeathBudget -= 1;
+    state.flags.deathYearCount = num(state.flags.deathYearCount) + 1;
+    p.status = 'dead';
+    p.mechId = null; p.seat = null;
+    for (const u of (state.units || [])) if (u && u.pilotId === id) u.pilotId = null;
+    summary.dead.push(id);
+    log(state, `${p.name} 阵亡。`, 'death');
+  }
+
+  // ---- 重伤：战斗引擎 injured / 结果列表 → 康复周数按医疗等级 ----
+  let injuredIds = facts.injuredIds.filter(id => { const p = getPilot(state, id); return p && p.status !== 'dead' && !summary.injured.includes(id); });
+  if (!injuredIds.length) {
+    for (const k of ['injuredPilotIds', 'injuredIds', 'woundedIds']) {
+      if (Array.isArray(result[k]) && result[k].length) {
+        injuredIds = result[k].map(x => (x && typeof x === 'object') ? x.id : x)
+          .filter(id => { const p = getPilot(state, id); return p && p.status !== 'dead' && !summary.injured.includes(id); });
+        break;
+      }
+    }
+  }
+  if (!injuredIds.length) {
+    let injCount = 0;
+    if (result.injured && typeof result.injured === 'object') injCount = intField(result.injured, ['player'], 0);
+    else injCount = intField(result, ['injuries', 'injured', 'wounded'], 0);
+    if (injCount > 0 && pilotIds.length) {
+      injuredIds = pickRandom(state, pilotIds.filter(id => {
+        const p = getPilot(state, id); return p && p.status !== 'dead' && p.status !== 'injured' && !summary.injured.includes(id);
+      }), injCount);
+    }
+  }
+  for (const id of injuredIds) {
+    const p = getPilot(state, id);
+    if (!p || p.status === 'dead') continue;
+    const weeks = Math.max(1, Math.round((2 + ri(state, 1, 5)) * (1 - 0.1 * medLv)));
+    injurePilot(p, weeks, '重伤');
+  }
 
   // ---- 经验（07 §3.3：生还 +8、击坠 +2/上限 +10、全灭胜 +4/败 +3）----
   const xp = 8 + Math.min(10, kills * 2) + (win ? 4 : 3);
@@ -695,7 +1073,7 @@ export function finishBattle(state, result = {}, battle = null) {
     p.missions = num(p.missions) + 1;
     const pk = killsByPilot ? num(killsByPilot[id]) : perKill + (idx < remainder ? 1 : 0);
     p.kills = num(p.kills) + pk;
-    p.fatigue = clamp(num(p.fatigue) + 25, 0, 100);   // 小战斗 +25 / 赛事 +35（取中位）
+    p.fatigue = clamp(num(p.fatigue) + 25, 0, 100);   // 小战斗 +25 / 作战 +35（取中位）
     p.stress = clamp(num(p.stress) + (win ? 15 : 25), 0, 100);
     idx++;
   }
@@ -720,94 +1098,15 @@ export function finishBattle(state, result = {}, battle = null) {
     state.research.points = num(state.research.points) + dp;
   }
 
-  // ---- 伤亡：死亡（优先战斗引擎的 pilotOutcomes）----
-  let deadIds = facts.deadIds.slice();
-  if (!deadIds.length) {
-    for (const k of ['deadPilotIds', 'deadIds']) {
-      if (Array.isArray(result[k]) && result[k].length) { deadIds = result[k].map(x => (x && typeof x === 'object') ? x.id : x); break; }
-    }
-  }
-  if (!deadIds.length) {
-    let deathCount = 0;
-    if (result.deaths && typeof result.deaths === 'object') deathCount = intField(result.deaths, ['player'], 0);
-    else deathCount = intField(result, ['deaths', 'dead'], 0);
-    if (deathCount > 0 && pilotIds.length) {
-      deadIds = pickRandom(state, pilotIds.filter(id => { const p = getPilot(state, id); return p && p.status !== 'dead'; }), deathCount);
-    }
-  }
-  if (!state.flags) state.flags = {};
-  if (state.flags.protectYear !== state.year) { state.flags.protectYear = state.year; state.flags.protectLeft = 1; }
-  for (const id of deadIds) {
-    const p = getPilot(state, id);
-    if (!p || p.status === 'dead') continue;
-    if (Number(state.flags.protectLeft) > 0) {
-      // 剧情保护：每年 1 次死亡改写为重伤
-      state.flags.protectLeft -= 1;
-      p.status = 'injured';
-      p.injuryWeeks = 4 + Math.floor(Math.random() * 4);
-      log(state, `${p.name} 本应阵亡，剧情保护改写为重伤（康复 ${p.injuryWeeks} 周）。`, 'story');
-      summary.injured.push(id);
-      continue;
-    }
-    p.status = 'dead';
-    p.mechId = null; p.seat = null;
-    for (const u of (state.units || [])) if (u && u.pilotId === id) { u.pilotId = null; }
-    summary.dead.push(id);
-    log(state, `${p.name} 阵亡。`, 'death');
-  }
+  // ---- 阵亡抚恤（真实花钱；R10 经济闭环）----
+  const deathComp = Math.round(summary.dead.length * P0.DEATH_COMP_CR * inflation);
+  if (deathComp > 0) { addRes(state, 'CR', -deathComp); summary.deathComp = deathComp; }
 
-  // ---- 伤亡：重伤 ----
-  let injuredIds = facts.injuredIds.filter(id => { const p = getPilot(state, id); return p && p.status !== 'dead'; });
-  if (!injuredIds.length) {
-    for (const k of ['injuredPilotIds', 'injuredIds', 'woundedIds']) {
-      if (Array.isArray(result[k]) && result[k].length) { injuredIds = result[k].map(x => (x && typeof x === 'object') ? x.id : x); break; }
-    }
-  }
-  if (!injuredIds.length) {
-    let injCount = 0;
-    if (result.injured && typeof result.injured === 'object') injCount = intField(result.injured, ['player'], 0);
-    else injCount = intField(result, ['injuries', 'injured', 'wounded'], 0);
-    if (injCount > 0 && pilotIds.length) {
-      injuredIds = pickRandom(state, pilotIds.filter(id => { const p = getPilot(state, id); return p && p.status !== 'dead' && p.status !== 'injured'; }), injCount);
-    }
-  }
-  const medLv = clamp(num(state.base && state.base.facilities && state.base.facilities.medical) || 1, 1, 5);
-  for (const id of injuredIds) {
-    const p = getPilot(state, id);
-    if (!p || p.status === 'dead') continue;
-    p.wasCadet = p.status === 'cadet';
-    p.status = 'injured';
-    const weeks = Math.round((2 + ri(state, 1, 5)) * (1 - 0.1 * medLv));
-    p.injuryWeeks = Math.max(1, weeks);
-    summary.injured.push(id);
-    log(state, `${p.name} 重伤，需 ${p.injuryWeeks} 周康复。`, 'injury');
-  }
-
-  // ---- 机体损失：战斗引擎标记 destroyed / hp≤0 / result.lostUnitIds ----
-  const lostIds = [];
-  for (const k of ['lostUnitIds', 'destroyedUnitIds']) {
-    if (Array.isArray(result[k])) lostIds.push(...result[k].map(x => (x && typeof x === 'object') ? x.id : x));
-  }
-  for (const id of lostIds) {
-    const u = getUnit(state, id);
-    if (!u || u.status === 'destroyed') continue;
-    u.status = 'repair'; u.hp = 0; u.repairWeeks = Math.max(3, u.repairWeeks || 4);
-  }
-  for (const u of (state.units || [])) {
-    if (!u) continue;
-    if (u.status === 'destroyed' || num(u.hp) <= 0) {
-      // 非全灭：机体大破入厂，机师保留（修复期间该席位空置）
-      u.status = 'repair'; u.hp = 0;
-      u.repairWeeks = Math.max(2, u.repairWeeks || 3);
-    } else if (num(u.hp) < num(u.maxHp) && u.status === 'ready') {
-      u.status = 'repair';
-      u.repairWeeks = clamp(Math.ceil((num(u.maxHp) - num(u.hp)) / Math.max(1, num(u.maxHp)) * 6), 1, 8);
-    }
-  }
-  summary.unitsLost = (state.units || []).filter(u => u && u.status === 'destroyed').length;
+  // ---- 机体损失统计（战斗引擎标记 destroyed / hp≤0 的单位）----
+  summary.unitsLost = facts.lostCount;
+  summary.aliveEnd = facts.aliveEnd;
 
   // ---- 战绩统计 ----
-  state.stats = state.stats || {};
   state.stats.battles = num(state.stats.battles) + 1;
   if (win) state.stats.wins = num(state.stats.wins) + 1;
   else state.stats.losses = num(state.stats.losses) + 1;
@@ -824,27 +1123,36 @@ export function finishBattle(state, result = {}, battle = null) {
   state.flags.dueWeek = null;
   state.battle = null;
   state.lastBattleWeek = absWeek(state.year, state.week);
-  log(state, `战斗结束：${win ? '胜利' : '失败'}（${grade} 级），击坠 ${kills}，奖金 ${rewardCR} kCR，数据 +${dp}。`, 'battle');
+  log(state, `战斗结束：${win ? '胜利' : '失败'}（${grade} 级），击坠 ${kills}，` +
+    `我方损失 ${facts.lostCount} 台 / 阵亡 ${summary.dead.length} / 重伤 ${summary.injured.length}，` +
+    `奖金 ${rewardCR} kCR，数据 +${dp}。`, 'battle');
 
-  // ---- 重建判定：整场 12 机全毁 → 部队重建（无失败结局）；否则按大修恢复 ----
-  const destroyedCount = Math.max(
-    num(facts.lostCount),
-    num(result.player && result.player.destroyed),
-    num(result.playerUnits && result.playerUnits.filter(u => u && u.destroyed).length)
-  );
-  const aliveUnits = (state.units || []).filter(u => u && u.status !== 'destroyed');
-  if (destroyedCount >= 12 || !aliveUnits.length) {
-    summary.rebuilt = rebuildArmy(state);
-  } else {
-    // 网页版简化：战后基地整备，全部大破机在下一场前修复（花 CR/PART，不占玩家操作）
-    for (const u of (state.units || [])) {
-      if (u && u.status === 'repair') { u.hp = u.maxHp; u.status = 'ready'; u.repairWeeks = 0; }
-    }
-    addRes(state, 'CR', -Math.min(400, num(state.resources.CR)));
-    addRes(state, 'PART', -Math.min(8, num(state.resources.PART)));
+  // ---- 重建判定（P0）：战线崩溃 / 单场损失 ≥10 台 / 存活 ≤2 → 进入重建流程 ----
+  // 两层：
+  //   ① 真正打光（损失 ≥10 台、或整备后已凑不出 3 台可用机、或 0 机师）→ 全量重建
+  //      （新机体 + 补足 12 名可出击机师 + 基地保底资金），统计为 stats.rebuilt；
+  //   ② 战线崩溃但建制尚存（存活 ≤2 / collapse）→ 紧急整备：加急修好受损机体、补机师，
+  //      保留机体型号与机师养成，统计为 stats.emergency（避免每次失败都把养成清零）。
+  const collapsed = facts.collapseSide === 'player' || (facts.type === 'collapse' && !win);
+  const readyAfter = (state.units || []).filter(u => u && u.status === 'ready').length;
+  const wiped = facts.lostCount >= 10 || facts.aliveEnd <= 0 || readyAfter <= 2 || !livingPilots(state).length;
+  if (wiped) {
+    const reason = facts.lostCount >= 10 ? '机队全损' : readyAfter <= 2 ? '可用兵力不足' : '兵员耗尽';
+    summary.rebuilt = rebuildArmy(state, { reason });
+    summary.fullRebuild = true;
+    log(state, `部队战损过重（${reason}），启动全量重建程序。`, 'story');
+  } else if (collapsed) {
+    summary.collapse = 'player';
+    summary.emergency = rebuildAfterCollapse(state, { reason: '战线崩溃' });
+    summary.rebuilt = true;          // 已进入重建流程（保留建制的紧急重建）
+    summary.fullRebuild = false;
   }
+  // 战后不再免费全修：受损/损毁机体保持 repair 状态，由 repairTick 逐周付费修复；
+  // 这里只整理编成（伤员/大破机撤席，可用预备顶上空席）。
+  clearStaleAssignments(state);
+  ensureLineup(state);
 
-  // 战后第 1 周为普通周（07 §2.3.4：赛后不再给缓冲周），日期 +1
+  // 战后第 1 周为普通周（07 §2.3.4：战后不再给缓冲周），日期 +1
   stepDate(state);
   summary.date = dateStr(state);
   return summary;

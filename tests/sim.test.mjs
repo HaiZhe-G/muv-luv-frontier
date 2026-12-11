@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { newGame, teamGrade, unitStats, saveGame, loadGame } from '../js/core/state.js';
+import { newGame, teamGrade, unitStats, saveGame, loadGame, recruitPilot, getPilot } from '../js/core/state.js';
 import { SEATS, STAT_KEYS, RES_KEYS } from '../js/core/util.js';
 import { DATA } from '../js/data/index.js';
 
@@ -324,4 +324,149 @@ test('存档 round-trip：JSON 序列化后状态合法', () => {
     assert.equal(saveGame(s2), false);
     assert.equal(loadGame(), null);
   }
+});
+
+// ============================================================
+// P0 战役层回归：重建 / 学员转正 / 伤员禁出击 / 维修经济 / result 兼容
+// ============================================================
+
+// 构造一份与 battle.js 现行 result 同构的战后结果（也用于旧字段兼容测试）
+function mockResult(state, opts = {}) {
+  const { destroyed = 0, alive = 12, winner = 'player', type = 'decision', damage = {} } = opts;
+  const units = state.units.slice(0, 12);
+  const playerUnits = units.map((u, i) => {
+    const wrecked = i < destroyed;
+    const hp = wrecked ? 0 : (damage[u.id] !== undefined ? damage[u.id] : u.maxHp);
+    return {
+      id: u.id, maxHp: u.maxHp, hp, destroyed: wrecked, present: true,
+      pilotId: u.pilotId, pilotOutcomeType: 'survived'
+    };
+  });
+  return {
+    winner, type, rounds: 7, innings: 7,
+    player: { alive, destroyed, losses: destroyed, kills: 2, deaths: 0, injured: 0 },
+    enemy: { alive: 6, destroyed: 6 },
+    kills: { player: 2, enemy: destroyed },
+    deaths: { player: 0, enemy: 0 }, injured: { player: 0, enemy: 0 },
+    playerUnits,
+    pilotOutcomes: playerUnits.filter(u => u.pilotId).map(u => ({ pilotId: u.pilotId, type: 'survived' })),
+    collapse: type === 'collapse' ? 'player' : undefined
+  };
+}
+
+test('campaign：战线崩溃+重大损失触发全量重建，重建后 12 机 / ≥12 在役机师 / 资金恢复', () => {
+  const s = newGame(9091);
+  const result = mockResult(s, { destroyed: 10, alive: 2, winner: 'enemy', type: 'collapse' });
+  const summary = Campaign.finishBattle(s, result, null);
+  assert.equal(summary.rebuilt, true, '进入重建');
+  assert.equal(summary.fullRebuild, true, '真正打光 → 全量重建');
+  assert.equal(s.units.length, 12, '重建后 12 台机体');
+  assert.equal(SEATS.filter(k => s.seats[k]).length, 9, '9 席填满');
+  const active = s.pilots.filter(p => p && p.status === 'active').length;
+  assert.ok(active >= 12, `重建后不能 0 机师（实有 ${active}）`);
+  assert.ok(s.resources.CR >= Campaign.P0.REBUILD_BASE_CR, '重建后基地保底资金');
+  assert.ok(s.stats.rebuilt >= 1, '重建计数 +1');
+  for (const seat of SEATS) {
+    const u = s.units.find(x => x.id === s.seats[seat]);
+    assert.ok(u && u.pilotId, `${seat} 席位不是空机`);
+  }
+});
+
+test('campaign：战线崩溃但建制尚存 → 进入重建流程（紧急整备）并保留机师养成', () => {
+  const s = newGame(9092);
+  const veteran = s.pilots[0];
+  veteran.exp = 120;
+  const result = mockResult(s, { destroyed: 4, alive: 5, winner: 'enemy', type: 'collapse' });
+  const summary = Campaign.finishBattle(s, result, null);
+  assert.equal(summary.rebuilt, true, 'collapse 也进入重建流程');
+  assert.equal(summary.fullRebuild, false, '建制尚存时不做全量重建');
+  assert.ok(summary.emergency && summary.emergency.ok, '执行紧急整备');
+  assert.equal(s.units.filter(u => u.status === 'ready').length, 12, '损毁机体被加急修复');
+  assert.notEqual(veteran.status, 'retired', '不因重建强制退役');
+  assert.ok((veteran.exp || 0) >= 120, '保留实战经验');
+});
+
+test('campaign：学员经训练/周数通道转正为 active', () => {
+  const s = newGame(9093);
+  const p = recruitPilot(s, 'JP');
+  assert.equal(p.status, 'cadet');
+  for (const k of STAT_KEYS) p.stats[k] = 10; // 满足转正属性线
+  let guard = 0;
+  while (p.status === 'cadet' && guard++ < 24) advanceOne(s);
+  assert.equal(p.status, 'active', '学员已转正');
+  assert.ok((p.cadetWeeks || 0) >= Campaign.P0.CADET_GRAD_WEEKS, '累计训练周数达标');
+});
+
+test('campaign：伤员/阵亡不进入编成，空席由可用预备顶替', () => {
+  const s = newGame(9094);
+  const injured = s.pilots.find(p => p.status === 'active');
+  const injuredUnit = s.units.find(u => u && u.pilotId === injured.id);
+  injured.status = 'injured';
+  injured.injuryWeeks = 3;
+  const dead = s.pilots.find(p => p.status === 'active' && p.id !== injured.id);
+  const deadUnit = s.units.find(u => u && u.pilotId === dead.id);
+  dead.status = 'dead';
+
+  Campaign.ensureLineup(s);
+  assert.ok(!s.units.some(u => u && u.pilotId === injured.id), '伤员下机');
+  assert.ok(!s.units.some(u => u && u.pilotId === dead.id), '阵亡者下机');
+  assert.notEqual(injuredUnit.pilotId, injured.id);
+  assert.notEqual(deadUnit.pilotId, dead.id);
+  assert.equal(SEATS.filter(k => s.seats[k]).length, 9, '9 席仍填满');
+  for (const seat of SEATS) {
+    const u = s.units.find(x => x.id === s.seats[seat]);
+    assert.ok(u, `${seat} 有可用机体`);
+    assert.ok(u.pilotId, `${seat} 有机师（由预备顶替）`);
+    const p = getPilot(s, u.pilotId);
+    assert.ok(p && p.status === 'active' && !(Number(p.injuryWeeks) > 0), `${seat} 机师可出击`);
+  }
+});
+
+test('base：战后不再免费全修，维修真实消耗资金与备件', () => {
+  const s = newGame(9095);
+  const damaged = s.units.slice(0, 3);
+  const result = mockResult(s, {
+    destroyed: 0, alive: 12, winner: 'player', type: 'decision',
+    damage: Object.fromEntries(damaged.map(u => [u.id, Math.round(u.maxHp * 0.4)]))
+  });
+  Campaign.finishBattle(s, result, null);
+  for (const u of damaged) assert.ok(u.hp < u.maxHp, '受损机体没有被免费修满');
+
+  const cr0 = s.resources.CR, part0 = s.resources.PART;
+  const rt = Base.repairTick(s);
+  assert.ok(rt.spentCR > 0, '维修扣资金');
+  assert.ok(rt.spentPART > 0, '维修扣备件');
+  assert.ok(s.resources.CR < cr0, '资金下降');
+  assert.ok(s.resources.PART < part0, '备件下降');
+  for (let i = 0; i < 8; i++) Base.repairTick(s);
+  for (const u of damaged) assert.equal(u.hp, u.maxHp, '逐周维修后修复');
+});
+
+test('campaign：兼容新版/旧版 battle result 字段', () => {
+  // 新版字段：winner/type/rounds/innings/player/enemy/playerUnits/pilotOutcomes/collapse
+  const s = newGame(9096);
+  const resNew = mockResult(s, { destroyed: 0, alive: 11, winner: 'player', type: 'decision' });
+  resNew.rounds = 8;
+  resNew.innings = 8;
+  const sm1 = Campaign.finishBattle(s, resNew, null);
+  assert.equal(sm1.win, true);
+  assert.equal(sm1.type, 'decision');
+  assert.equal(sm1.rounds, 8);
+  assert.equal(sm1.alive, 11);
+
+  // 旧版字段：win/kills/lostUnits/deaths/injuries
+  const s2 = newGame(9097);
+  const sm2 = Campaign.finishBattle(s2, { win: false, kills: 3, data: 6, deaths: 0, injuries: 0, lostUnits: 2 }, null);
+  assert.equal(sm2.win, false);
+  assert.equal(sm2.kills, 3);
+  assert.equal(sm2.losses, 2, '旧版 lostUnits 被识别为损失台数');
+});
+
+test('campaign：长期推进不会出现 0 在役机师，增员/重建链路可用', () => {
+  const s = newGame(9098);
+  for (let i = 0; i < 52 * 3; i++) advanceOne(s);
+  const active = s.pilots.filter(p => p && p.status === 'active').length;
+  assert.ok(active > 0, `3 年后仍有在役机师（${active}）`);
+  assert.ok(s.pilots.some(p => p.status === 'cadet') || active >= 12, '有学员培养管道或在役满编');
+  assert.equal(s.units.length >= 12, true, '机体数不因战损消失');
 });

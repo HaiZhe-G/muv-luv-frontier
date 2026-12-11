@@ -29,6 +29,7 @@ async function clickModalOnce() {
     const ov = document.querySelector('.sc-overlay, .modal-mask, .btv');
     if (!ov) return { clicked: false };
     const text = ov.innerText.slice(0, 240);
+    const fastBtn = ov.querySelector('#btv-fast'); if (fastBtn && fastBtn.textContent.includes('开')) fastBtn.click();
     let b = ov.querySelector('#btv-auto'); if (b) { b.click(); return { clicked: 'auto', text }; }
     b = ov.querySelector('#btv-return'); if (b) { b.click(); return { clicked: 'battle-return', text }; }
     b = ov.querySelector('.ei-vn-choice'); if (b) { b.click(); return { clicked: 'event', text }; }
@@ -62,4 +63,5 @@ out.final = await ev(`(()=>{const s=window.__GAME__.state;return{year:s.year,wee
 out.errors = errors; out.consoleErrors = consoleErrors; out.badReq = [...new Set(badReq)];
 console.log(JSON.stringify(out, null, 2));
 ws.close(); process.exit(0);
+
 

@@ -138,7 +138,7 @@ export const traits = [
   // ── 机动 ──
   {
     id: 'T-035', name: '突进惯性', rarity: '稀有', tag: '机动',
-    desc: '冲起来就停不下。成为 RUNNER 之后，他的速度反而变成优势。',
+    desc: '冲起来就停不下。成为突入单位之后，他的速度反而变成优势。',
     effects: [{ type: 'stat', stat: 'MOB', value: 1 }]
   },
   {
@@ -148,7 +148,7 @@ export const traits = [
   },
   {
     id: 'T-051', name: '低空机动', rarity: '稀有', tag: '机动',
-    desc: '贴着天花板飞。城市与巢穴的低空，是他的主场。',
+    desc: '贴着天花板飞。城市与巢穴的低空，是他熟悉的地形。',
     effects: [{ type: 'stat', stat: 'MOB', value: 1 }]
   },
   {
@@ -158,7 +158,7 @@ export const traits = [
   },
   {
     id: 'T-066', name: '空战本能', rarity: '金', tag: '机动',
-    desc: '天空才是主场。轨道降下与空中战里，他比所有人早半步进入状态。',
+    desc: '天空才是他熟悉的地形。轨道降下与空中战里，他比所有人早半步进入状态。',
     effects: [{ type: 'stat', stat: 'ACC', value: 1 }, { type: 'stat', stat: 'MOB', value: 1 }]
   },
   {
@@ -195,7 +195,7 @@ export const traits = [
   },
   {
     id: 'T-090', name: '反制读心', rarity: '稀有', tag: '指挥',
-    desc: '先看牌，再出牌。他总能比对手早一个打席做出决定。',
+    desc: '先看牌，再出牌。他总能比对手早一次交火做出决定。',
     effects: [{ type: 'stat', stat: 'CMD', value: 1 }]
   },
   {
@@ -318,7 +318,7 @@ export const traits = [
   },
   {
     id: 'T-128', name: '战斗疲劳', rarity: '负面', tag: '心理',
-    desc: '打到后面，手会抖。第三半局之后，他的准头会先崩。',
+    desc: '打到后面，手会抖。第 3 次交火之后，他的准头会先崩。',
     effects: [{ type: 'stat', stat: 'ACC', value: -1 }]
   },
   {
@@ -359,7 +359,7 @@ export const traits = [
   },
   {
     id: 'MT-06', name: '前掠翼', rarity: '金', tag: '机体',
-    desc: '反着长的翅膀，正着飞的心。失速改出只需要一个打席，尾巴先于机头说话。',
+    desc: '反着长的翅膀，正着飞的心。失速改出只需要一次交火，尾巴先于机头说话。',
     effects: [{ type: 'stat', stat: 'MOB', value: 1 }]
   },
   {

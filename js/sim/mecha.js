@@ -133,28 +133,190 @@ export function assignSeat(state, unitId, seat) {
   return { ok: true, unitId, seat };
 }
 
+// 可出击机师：在役、无伤病（重伤/阵亡/退役/学员都不能进入编成）
+export function pilotFitForDuty(p) {
+  return !!p && p.status === 'active' && !(Number(p.injuryWeeks) > 0);
+}
+
+function attachPilot(unit, pilot, seat) {
+  if (!unit || !pilot) return false;
+  pilot.mechId = unit.id;
+  pilot.seat = seat || null;
+  unit.pilotId = pilot.id;
+  return true;
+}
+
+// 清理无效编成：
+// - 死亡/重伤/退役/学员机师从机体上撤下（伤员禁止出击）
+// - 不可出击机体（repair/destroyed）从席位与预备撤出，机师转可再分配
+// - 席位/预备数组里的悬空 id、重复 id 一律修正
+// 返回 { released, unseated } 便于日志/测试。
+export function clearStaleAssignments(state) {
+  const report = { released: 0, unseated: 0 };
+  if (!state || typeof state !== 'object') return report;
+  if (!state.seats) state.seats = Object.fromEntries(SEATS.map(s => [s, null]));
+  if (!Array.isArray(state.units)) state.units = [];
+  if (!Array.isArray(state.pilots)) state.pilots = [];
+  const byId = new Map(state.units.filter(Boolean).map(u => [u.id, u]));
+
+  // 1) 机师资格：不合格机师下机
+  for (const u of state.units) {
+    if (!u) continue;
+    if (!u.pilotId) { u.pilotId = null; continue; }
+    const p = state.pilots.find(x => x && x.id === u.pilotId) || null;
+    if (!pilotFitForDuty(p)) {
+      if (p && p.mechId === u.id) { p.mechId = null; p.seat = null; }
+      u.pilotId = null;
+      report.released++;
+    }
+  }
+
+  // 2) 机体状态：不可出击机体撤席撤预备（机师可换乘其它机体）
+  for (const u of state.units) {
+    if (!u) continue;
+    if (u.status === 'ready') continue;
+    for (const s of SEATS) { if (state.seats[s] === u.id) { state.seats[s] = null; report.unseated++; } }
+    if (Array.isArray(state.reserves)) state.reserves = state.reserves.filter(id => id !== u.id);
+    u.seat = null;
+    if (u.pilotId) {
+      const p = state.pilots.find(x => x && x.id === u.pilotId);
+      if (p && p.mechId === u.id) { p.mechId = null; p.seat = null; }
+      u.pilotId = null;
+      report.released++;
+    }
+  }
+
+  // 3) 席位悬空/指向不可出击单位 → 清空
+  for (const s of SEATS) {
+    const id = state.seats[s];
+    if (id === undefined || id === null || id === '') { state.seats[s] = null; continue; }
+    const u = byId.get(id);
+    if (!u || u.status !== 'ready') state.seats[s] = null;
+    else u.seat = s;
+  }
+  // 4) 预备：去空、去重、只留可出击且未占席的单位；最多 3 台
+  if (!Array.isArray(state.reserves)) state.reserves = [];
+  const seen = new Set();
+  const reserves = [];
+  for (const raw of state.reserves) {
+    if (!raw || seen.has(raw)) continue;
+    const u = byId.get(raw);
+    if (!u || u.status !== 'ready' || u.seat) continue;
+    seen.add(raw);
+    if (reserves.length < 3) reserves.push(raw);
+  }
+  state.reserves = reserves;
+
+  // 5) 机师 mechId 反向一致性
+  for (const p of state.pilots) {
+    if (!p || !p.mechId) continue;
+    const u = byId.get(p.mechId);
+    if (!u || u.pilotId !== p.id) { p.mechId = null; p.seat = null; }
+  }
+  return report;
+}
+
 // 给单位配机师：优先 active 且未上机者，按单位/席位需求挑最合适的
 function crewUnit(state, unit, usedPilots) {
   if (!unit || unit.pilotId) return unit;
   const candidates = (state.pilots || []).filter(p =>
-    p && p.status === 'active' && !usedPilots.has(p.id) && !p.mechId
+    pilotFitForDuty(p) && !usedPilots.has(p.id) && !p.mechId
   );
   if (!candidates.length) return unit;
   const need = SEAT_PRIMARY[unit.seat] || 'ACC';
   candidates.sort((a, b) => (b.stats?.[need] || 0) - (a.stats?.[need] || 0));
   const p = candidates[0];
-  p.mechId = unit.id;
-  p.seat = unit.seat || null;
-  unit.pilotId = p.id;
+  attachPilot(unit, p, unit.seat);
   usedPilots.add(p.id);
   return unit;
 }
 
-// 自动编成：9 席 + 3 预备；按席位主属性给每席挑最合适的 ready 机体，并把 active 机师派上机
+// 只补空位（不覆盖玩家手动编成）：ready 机体顶上空席/预备，空闲可出击机师上机。
+// 席位优先：若机师被放在“长凳机体”（既非席位也非预备）上，而席位缺人，则把机师调回席位。
+// 开战前调用即可保证“伤员/阵亡不占席”，由可用预备自然顶上空缺。
+export function fillVacantSeats(state) {
+  if (!state || typeof state !== 'object') return { seats: 0, reserves: 0 };
+  clearStaleAssignments(state);
+  const byId = new Map((state.units || []).filter(Boolean).map(u => [u.id, u]));
+  const inReserve = new Set(state.reserves || []);
+  let seatCount = 0, reserveCount = 0;
+
+  // 0) 席位优先：把长凳/预备机体上的机师调到空席位（席位 > 预备 > 长凳）
+  const seatGap = () => SEATS.filter(s => { const u = byId.get(state.seats[s]); return u && !u.pilotId; }).length;
+  if (seatGap() > 0) {
+    for (const u of (state.units || [])) {
+      if (seatGap() <= 0) break;
+      if (!u || !u.pilotId) continue;
+      if (u.seat) continue;                       // 已在席位上
+      if (inReserve.has(u.id)) continue;          // 预备先不动（下一步统一处理）
+      const p = state.pilots.find(x => x && x.id === u.pilotId);
+      if (p) { p.mechId = null; p.seat = null; }
+      u.pilotId = null;
+    }
+  }
+  const unseated = (state.units || []).filter(u =>
+    u && u.status === 'ready' && !u.seat && !inReserve.has(u.id) && !SEATS.some(s => state.seats[s] === u.id)
+  );
+  const idle = (state.pilots || []).filter(p => pilotFitForDuty(p) && !p.mechId);
+  let ri = 0;
+
+  // 1) 已有席位但空机师 → 补机师（按席位主属性挑最合适的空闲机师）
+  for (const s of SEATS) {
+    const u = byId.get(state.seats[s]);
+    if (!u || u.pilotId || !idle.length) continue;
+    const need = SEAT_PRIMARY[s] || 'ACC';
+    idle.sort((a, b) => (b.stats?.[need] || 0) - (a.stats?.[need] || 0));
+    attachPilot(u, idle.shift(), s);
+  }
+  // 2) 空席 → 用 ready 机体补，再配空闲机师
+  for (const s of SEATS) {
+    if (state.seats[s]) continue;
+    const u = unseated[ri];
+    if (!u) break;
+    ri++;
+    state.seats[s] = u.id;
+    u.seat = s;
+    seatCount++;
+    if (!u.pilotId && idle.length) {
+      const need = SEAT_PRIMARY[s] || 'ACC';
+      idle.sort((a, b) => (b.stats?.[need] || 0) - (a.stats?.[need] || 0));
+      attachPilot(u, idle.shift(), s);
+    }
+  }
+  // 2.5) 仍有机师缺口且机师都在预备机上 → 从预备机调人上席位（席位优先）
+  if (seatGap() > 0) {
+    for (const id of (state.reserves || []).slice()) {
+      if (seatGap() <= 0) break;
+      const u = byId.get(id);
+      if (!u || !u.pilotId) continue;
+      const emptySeat = SEATS.find(s => { const su = byId.get(state.seats[s]); return su && !su.pilotId; });
+      if (!emptySeat) break;
+      const target = byId.get(state.seats[emptySeat]);
+      const p = state.pilots.find(x => x && x.id === u.pilotId);
+      u.pilotId = null;
+      if (target && p) attachPilot(target, p, emptySeat);
+    }
+  }
+  // 3) 预备补到 3 台（仍只从 ready 机体里取）
+  while (state.reserves.length < 3 && ri < unseated.length) {
+    const u = unseated[ri];
+    ri++;
+    if (!u || u.seat) continue;
+    state.reserves.push(u.id);
+    u.seat = null;
+    reserveCount++;
+    if (!u.pilotId && idle.length) attachPilot(u, idle.shift(), null);
+  }
+  return { seats: seatCount, reserves: reserveCount };
+}
+
+// 自动编成：9 席 + 3 预备；按席位主属性给每席挑最合适的 ready 机体，并把可出击机师派上机。
+// 伤员/阵亡机师与其机体一律不进入编成（先 clearStaleAssignments）。
 export function autoAssign(state) {
   if (!state.seats) state.seats = Object.fromEntries(SEATS.map(s => [s, null]));
   if (!Array.isArray(state.reserves)) state.reserves = [];
-  const usable = (state.units || []).filter(u => u && u.status !== 'destroyed');
+  clearStaleAssignments(state);
+  const usable = (state.units || []).filter(u => u && u.status === 'ready');
   const used = new Set();
   const seatResult = {};
 
@@ -178,11 +340,11 @@ export function autoAssign(state) {
       seatResult[seat] = best.id;
     }
   }
-  // 剩余单位进预备（最多 3 台，其余仍保留在 units 里）
+  // 剩余单位进预备（最多 3 台；其余 ready 机体留在 units 里待补位）
   for (const u of usable) {
     if (used.has(u.id)) continue;
     u.seat = null;
-    state.reserves.push(u.id);
+    if (state.reserves.length < 3) state.reserves.push(u.id);
   }
 
   // 派机师（含预备机）

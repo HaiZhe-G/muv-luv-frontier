@@ -1,4 +1,4 @@
-// js/ui/screens.js —— 非战斗界面（栄冠ナイン风格：奶油纸张 + 像素硬阴影 + Muv-Luv 素材）
+// js/ui/screens.js —— 非战斗界面（奶油纸张 + 像素硬阴影 + Muv-Luv 素材）
 // 主接口：renderScreen(root, state, actions, tab)
 // 次级接口：openPilotDetail / openMechaDetail / openRecruitModal / openEventModal / renderEventBody / showEventById
 import {
@@ -44,8 +44,8 @@ const UNIT_STATUS = {
 };
 const RES_ICON = { CR: '₡', SUP: '▣', GE: '◆', FUEL: '油', PART: '⚙', DATA: '⬢', REP: '★', POL: '⚑' };
 const GENERAL_TRAITS = [
-  { key: 'G1', name: '乘胜追击', desc: '突破防线后直击中枢时提高伤害' },
-  { key: 'G2', name: '战机判断', desc: '敌方已有 RUNNER 时提升 ACC/PWR' },
+  { key: 'G1', name: '乘胜追击', desc: '突破防线后发动核心打击时提高伤害' },
+  { key: 'G2', name: '战机判断', desc: '敌方已有突入单位时提升 ACC/PWR' },
   { key: 'G3', name: '近战（进攻）', desc: '近战进攻时的属性修正' },
   { key: 'G4', name: '抗压', desc: '削减压力对自身数值的影响' },
   { key: 'G5', name: '近战（防守）', desc: '近战防守时的属性修正' },
@@ -393,7 +393,7 @@ function calendarHtml(state) {
       else if (isEvent) ico = '<span class="ei-week-alert">!</span>';
       else ico = weekTrainIcon(w);
       const cls = ['ei-week', isCurrent ? 'is-current' : '', isPast ? 'is-past' : '', isBattle ? 'is-battle' : '', isEvent ? 'is-event' : ''].filter(Boolean).join(' ');
-      return `<button type="button" class="${cls}" data-act="weekinfo" data-w="${w}" title="第 ${w} 周${mission ? ' · ' + esc(mission.name || '固定赛事') : (isCurrent ? ' · 本周' : '')}">
+      return `<button type="button" class="${cls}" data-act="weekinfo" data-w="${w}" title="第 ${w} 周${mission ? ' · ' + esc(mission.name || '固定作战') : (isCurrent ? ' · 本周' : '')}">
         <span class="ei-week-n">${w}</span>${ico}
       </button>`;
     }).join('');
@@ -407,7 +407,7 @@ function calendarHtml(state) {
     <div class="ei-cal">${monthHtml}</div>
     <div class="ei-cal-legend">
       <span><i class="ei-dot ei-dot--cur"></i>本周</span>
-      <span><i class="ei-dot ei-dot--battle"></i>固定赛事</span>
+      <span><i class="ei-dot ei-dot--battle"></i>固定作战</span>
       <span><i class="ei-dot ei-dot--event"></i>待办事件</span>
       <span><i class="ei-dot ei-dot--train"></i>训练 / 休整</span>
     </div>
@@ -441,10 +441,10 @@ function intelHtml(state) {
         <div><dt>编制</dt><dd>${seatCount}/9 席 · 预备 ${reserveCount}/3</dd></div>
       </dl>
       <div class="ei-nextbattle">
-        <div class="ei-nextbattle-k">下一场固定赛事</div>
+        <div class="ei-nextbattle-k">下一场固定作战</div>
         ${next
       ? `<div class="ei-nextbattle-v">${esc(next.year)} 年 W${String(next.week).padStart(2, '0')} · ${esc(next.grade || 'B')} 级<br><span>${esc(next.name || '战线作战')}</span></div>`
-      : '<div class="ei-nextbattle-v ei-muted">本年度赛程已完结</div>'}
+      : '<div class="ei-nextbattle-v ei-muted">本年度作战日程已完结</div>'}
       </div>
     </div>
     <div class="ei-panel ei-intel-card">
@@ -475,8 +475,8 @@ function schedulePanel(state) {
     </li>`;
   }).join('');
   return `<div class="ei-panel ei-mission-panel">
-    <div class="ei-panelhead"><h2 class="ei-panel-title">年間賽程</h2><span class="ei-panel-sub">${schedule.length} 场固定赛事 · 历史节点年会出现 S 级</span></div>
-    ${schedule.length ? `<ul class="ei-mission-list">${rows}</ul>` : '<p class="ei-muted ei-emptyline">本年度赛程尚未生成</p>'}
+    <div class="ei-panelhead"><h2 class="ei-panel-title">年度作战日程</h2><span class="ei-panel-sub">${schedule.length} 场固定作战 · 历史节点年会出现 S 级</span></div>
+    ${schedule.length ? `<ul class="ei-mission-list">${rows}</ul>` : '<p class="ei-muted ei-emptyline">本年度作战日程尚未生成</p>'}
   </div>`;
 }
 
@@ -507,7 +507,7 @@ function renderOverview(root, state, actions) {
           <div class="ei-weeknow-left">
             <span class="ei-weeknow-label">本周行动</span>
             <b>${esc(dateLabel(state.year, week))}</b>
-            <span class="ei-muted">${battle && Number(battle.week) === week ? '固定赛事待出击' : '训练 / 休整周'}</span>
+            <span class="ei-muted">${battle && Number(battle.week) === week ? '固定作战待出击' : '训练 / 休整周'}</span>
           </div>
           <div class="ei-weeknow-right">
             <button type="button" class="btn btn-primary cmd-big" data-act="week">▶ 推进一周</button>
@@ -532,7 +532,7 @@ function renderOverview(root, state, actions) {
     weekinfo(el) {
       const w = Number(el.dataset.w);
       const mission = scheduleForYear(state).find(m => Number(m.week) === w);
-      if (mission) toast(`W${w} 固定赛事：${mission.name || '作战'}（${mission.grade || 'B'} 级）`, 'battle');
+      if (mission) toast(`W${w} 固定作战：${mission.name || '作战'}（${mission.grade || 'B'} 级）`, 'battle');
       else if (w === Number(state.week)) toast('本周正在行动中', 'info');
       else if (w < Number(state.week)) toast(`W${w} 已过去`, 'info');
       else toast(`W${w} 常规训练周`, 'info');

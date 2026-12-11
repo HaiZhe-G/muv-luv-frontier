@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { newGame, teamGrade, unitStats, saveGame, loadGame } from '../js/core/state.js';
-import { SEATS, STAT_KEYS } from '../js/core/util.js';
+import { SEATS, STAT_KEYS, RES_KEYS } from '../js/core/util.js';
 import { DATA } from '../js/data/index.js';
 import * as Campaign from '../js/sim/campaign.js';
 import * as Training from '../js/sim/training.js';
@@ -89,4 +89,54 @@ test('存档 JSON round-trip', () => {
   assert.equal(s2.pilots.length, 12);
   assert.equal(s2.version, s.version);
   assert.ok(Number.isFinite(s2.rng));
+});
+
+// ============================================================
+// P0 真实链路 5 年：newGame → advanceWeek → createBattle → autoBattle → finishBattle
+// 目标：无死亡螺旋（不出现 0 在役机师）、伤员/阵亡不入编、阵亡受年度上限、资源不膨胀
+// ============================================================
+test('真实链路 5 年：死亡螺旋/重建/资源不变量', () => {
+  const s = newGame(20241207);
+  const startYear = s.year;
+  let battles = 0, deaths = 0, rebuilt = 0, emergency = 0;
+  let guard = 0;
+  while (s.year <= startYear + 5 && guard++ < 420) {
+    const step = Campaign.advanceWeek(s);
+    if (step.battleDue) {
+      const enemy = step.enemy || Campaign.makeEnemy(s, step.mission);
+      const b = Battle.createBattle(s, enemy);
+      const r = Battle.autoBattle(s, b);
+      const result = (r && r.result) || b.result;
+      // 新版 result 字段兼容性（第 6 项要求）
+      assert.ok(result && result.winner, 'result.winner');
+      assert.ok(result.type, 'result.type');
+      assert.ok(Array.isArray(result.playerUnits), 'result.playerUnits');
+      assert.ok(Array.isArray(result.pilotOutcomes), 'result.pilotOutcomes');
+      assert.ok(Number.isFinite(result.rounds) && Number.isFinite(result.innings), 'rounds/innings');
+      const sm = Campaign.finishBattle(s, result, b);
+      battles++;
+      deaths += (sm.dead || []).length;
+      rebuilt += sm.rebuilt ? 1 : 0;
+      emergency += sm.emergency ? 1 : 0;
+      // 重建后不能 0 机师
+      assert.ok(s.pilots.some(p => p && p.status === 'active'), '战斗/重建后仍有在役机师');
+    }
+    // 不变量：伤员/阵亡/退役机师不得留在任意席位上
+    for (const seat of SEATS) {
+      const u = s.units.find(x => x.id === s.seats[seat]);
+      if (!u || !u.pilotId) continue;
+      const p = s.pilots.find(x => x.id === u.pilotId);
+      assert.ok(p && p.status === 'active' && !(Number(p.injuryWeeks) > 0), `${seat} 席位机师必须可出击`);
+    }
+  }
+  const active = s.pilots.filter(p => p && p.status === 'active').length;
+  const cadet = s.pilots.filter(p => p && p.status === 'cadet').length;
+  assert.ok(battles >= 20, `5 年至少 20 场（实有 ${battles}）`);
+  assert.ok(active + cadet >= 9, `5 年后在役/学员 ≥9（实有 ${active}+${cadet}）`);
+  assert.ok(active >= 9, `5 年后在役机师 ≥9（实有 ${active}）`);
+  assert.ok(deaths <= 5 * Campaign.P0.DEATH_PER_YEAR + 2, `阵亡受年度上限约束（${deaths}）`);
+  assert.ok(s.resources.CR < 500000, `资源不无限膨胀（CR=${s.resources.CR}）`);
+  for (const k of RES_KEYS) assert.ok(Number(s.resources[k]) >= 0, `${k} 非负`);
+  assert.ok(rebuilt >= 0 && emergency >= 0);
+  console.log(`真实链路 5 年：${battles} 场 / 阵亡 ${deaths} / 重建 ${rebuilt}（紧急整备 ${emergency}） / 在役 ${active} / CR ${Math.round(s.resources.CR)}`);
 });

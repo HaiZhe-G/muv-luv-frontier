@@ -1,4 +1,4 @@
-﻿// 应用入口：状态、路由、动作、事件/战斗集成
+// 应用入口：状态、路由、动作、事件/战斗集成
 import * as State from './core/state.js';
 import * as U from './core/util.js';
 import { DATA } from './data/index.js';
@@ -61,6 +61,19 @@ function renderTopbar() {
   const tg = State.teamGrade(s);
   app.els.grade.innerHTML = `部队等级 <b>${tg.label}</b> <span class="muted small">(${tg.filled}/9 席 · ${tg.n.toFixed(1)})</span>`;
   app.els.footStatus.textContent = `第 ${s.stats.weeks} 周 · 战斗 ${s.stats.battles} 场 · 胜 ${s.stats.wins} · 阵亡 ${s.stats.deaths}`;
+  const oldResume = document.getElementById('btn-resume-battle');
+  if (oldResume) oldResume.remove();
+  if (s.battle && !s.battle.result) {
+    const actionsEl = document.querySelector('#topbar .top-actions');
+    if (actionsEl) {
+      const b = document.createElement('button');
+      b.id = 'btn-resume-battle';
+      b.className = 'btn btn-sm btn-primary';
+      b.textContent = '返回战斗';
+      b.onclick = () => openBattleUI();
+      actionsEl.insertBefore(b, actionsEl.firstChild);
+    }
+  }
 }
 
 function renderTabs() {
@@ -180,6 +193,19 @@ function confirmBattle(enemy) {
   }
 }
 
+function openBattleUI() {
+  const s = app.state;
+  if (!s.battle || !BattleUI.openBattleModal) return false;
+  BattleUI.openBattleModal(s, s.battle, {
+    pickCard,
+    step: stepBattle,
+    auto: () => { autoBattle(); },
+    finish: finishBattle,
+    resume: openBattleUI
+  });
+  return true;
+}
+
 function startBattle(enemy) {
   const s = app.state;
   if (!Battle.createBattle) { toast('战斗模块未就绪', 'error'); return; }
@@ -188,12 +214,7 @@ function startBattle(enemy) {
   catch (e) { console.error(e); toast('战斗创建失败：' + e.message, 'error'); return; }
   s.battle = battle;
   if (!BattleUI.openBattleModal) { autoBattle(); return; }
-  BattleUI.openBattleModal(s, battle, {
-    pickCard,
-    step: stepBattle,
-    auto: () => { autoBattle(); },
-    finish: finishBattle
-  });
+  openBattleUI();
 }
 
 function stepBattle(cardId) {
@@ -473,7 +494,7 @@ function confirmNewGame() {
   const body = `<p>确定要重新开始吗？当前进度会被覆盖。</p>`;
   if (Modals.openModal) {
     Modals.openModal(body, { title: '新游戏', okText: '重新开始', cancelText: '取消',
-      onOk: () => { Modals.closeModal(); State.wipeSave(); app.state = State.newGame(Date.now()); app.tab = 'overview'; app.eventQueue = []; render(); State.saveGame(app.state); toast('新的战役开始', 'success'); } });
+      onOk: () => { Modals.closeModal(); State.wipeSave(); app.state = State.newGame(Date.now()); if (window.__GAME__) window.__GAME__.state = app.state; app.tab = 'overview'; app.eventQueue = []; render(); State.saveGame(app.state); toast('新的战役开始', 'success'); } });
   } else if (confirm('确定重新开始？')) { State.wipeSave(); app.state = State.newGame(Date.now()); render(); }
 }
 function exportSave() {
@@ -494,7 +515,7 @@ function importSave() {
       try {
         const s = JSON.parse(String(r.result));
         if (!s || !s.version) throw new Error('不是有效存档');
-        app.state = s; app.eventQueue = []; render(); State.saveGame(s);
+        app.state = s; if (window.__GAME__) window.__GAME__.state = s; app.eventQueue = []; render(); State.saveGame(s);
         if (Modals.closeModal) Modals.closeModal();
         toast('存档已导入', 'success');
       } catch (e) { toast('导入失败：' + e.message, 'error'); }
@@ -542,6 +563,8 @@ async function boot() {
   if (!State.loadGame()) State.saveGame(app.state);
   bindGlobal();
   render();
+  if (app.state.battle && !app.state.battle.result) setTimeout(() => openBattleUI(), 500);
+  setInterval(() => { try { if (app.state && app.state.battle && !document.getElementById('btn-resume-battle')) renderTopbar(); } catch (e) { /* ignore */ } }, 800);
   window.__GAME__ = { state: app.state, actions, app };
 }
 
@@ -550,5 +573,8 @@ boot().catch(e => {
   const screen = document.getElementById('screen');
   if (screen) screen.innerHTML = `<div class="panel"><h3 class="panel-title">启动失败</h3><pre style="white-space:pre-wrap" class="small">${esc(String(e && e.stack || e))}</pre></div>`;
 });
+
+
+
 
 

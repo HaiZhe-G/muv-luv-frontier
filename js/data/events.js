@@ -404,7 +404,7 @@ export const events = [
     choices: [
       { text: '休整重建', desc: '花时间与资源换一支新部队。', effects: [{ type: 'res', key: 'CR', value: -900 }, { type: 'res', key: 'REP', value: -8 }, { type: 'repair', value: 25 }] },
       { text: '强行出击', desc: '用疲劳换机会。', effects: [{ type: 'fatigue', value: 25 }, { type: 'stress', value: 10 }] },
-      { text: '申请撤退', desc: '保住种子。', effects: [{ type: 'res', key: 'REP', value: -10 }, { type: 'stress', value: -8 }] }
+      { text: '申请撤退', desc: '保住火种。', effects: [{ type: 'res', key: 'REP', value: -10 }, { type: 'stress', value: -8 }] }
     ]
   },
   {
@@ -448,7 +448,7 @@ export const events = [
     text: 'BETA 在九州与四国同时登陆。帝国发布本土决战令，所有战术机部队向海岸线集结。这是 1974 年以来最坏的一天。',
     choices: [
       { text: '全员参战', desc: '不计代价守住海岸。', effects: [{ type: 'injury', value: 1 }, { type: 'res', key: 'REP', value: 8 }, { type: 'stress', value: 10 }, { type: 'data', nation: 'JP', value: 30 }] },
-      { text: '保存实力', desc: '把种子留到明天。', effects: [{ type: 'res', key: 'REP', value: -10 }, { type: 'res', key: 'POL', value: -3 }, { type: 'repair', value: 15 }] },
+      { text: '保存实力', desc: '把火种留到明天。', effects: [{ type: 'res', key: 'REP', value: -10 }, { type: 'res', key: 'POL', value: -3 }, { type: 'repair', value: 15 }] },
       { text: '抗命救援平民', desc: '声望与政治资本的反向操作。', effects: [{ type: 'res', key: 'REP', value: 12 }, { type: 'res', key: 'POL', value: -6 }, { type: 'stress', value: 8 }] }
     ]
   },
@@ -457,7 +457,7 @@ export const events = [
     text: '人类把所有还能飞的东西集中到横滨。作战代号「樱花」。有人在机库墙上写下：这次不是防守，是反击。',
     choices: [
       { text: '全员动员', desc: '把一切压上赌桌。', effects: [{ type: 'res', key: 'REP', value: 8 }, { type: 'stress', value: 12 }, { type: 'stat', stat: 'EXE', value: 1 }] },
-      { text: '保留种子', desc: '留几台机，留几条命。', effects: [{ type: 'res', key: 'REP', value: -5 }, { type: 'repair', value: 20 }, { type: 'stress', value: -5 }] },
+      { text: '保留火种', desc: '留几台机，留几条命。', effects: [{ type: 'res', key: 'REP', value: -5 }, { type: 'repair', value: 20 }, { type: 'stress', value: -5 }] },
       { text: '让部队自选', desc: '不强迫任何人。', effects: [{ type: 'stress', value: 5 }, { type: 'res', key: 'REP', value: 4 }, { type: 'stat', stat: 'CMD', value: 1 }] }
     ]
   },

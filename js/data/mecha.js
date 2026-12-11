@@ -80,7 +80,7 @@ export const mecha = [
     id: 'Su-47', name: 'Su-47 金雕', nation: 'SU', gen: 3, year: 1999, hp: 320,
     stats: { ACC: 4, PWR: 4, MOB: 4, RNG: 3, SNS: 4, ANT: 3 },
     slots: J(), traits: ['MT-06', 'MT-32'],
-    desc: '前掠翼验证机转正的苏系三代机。低速机动近乎离谱，尾旋改出只需要一个打席。'
+    desc: '前掠翼验证机转正的苏系三代机。低速机动近乎离谱，尾旋改出只需要一次交火。'
   },
   {
     id: 'Type-77', name: 'Type-77 击震', nation: 'JP', gen: 1, year: 1977, hp: 170,

@@ -20,6 +20,13 @@ export const FACILITY_MAINT = {
 export const UPGRADE_C0 = 3200;
 
 const INFLATION = (year) => 1 + 0.04 * ((Number(year) || 1975) - 1975);
+// 运营通胀：与月收入 B 同斜率（4.5%/年），避免“收入涨、支出不涨”导致 CR 无限膨胀
+const ECON_INFL = (year) => 1 + 0.045 * ((Number(year) || 1975) - 1975);
+
+// 维修/医疗单价（kCR）：维修 = 缺失 HP × 1.6 × 运营通胀 × 维修厂折扣；
+// 医疗 = 每名伤员每周固定费 × 运营通胀 × 医疗等级折扣。12 §2.4.2 / §2.3.4（按网页版比例缩放）。
+export const REPAIR_CR_PER_HP = 1.6;
+export const MED_CR_BASE = 50;
 
 export function facilityLevel(state, key) {
   const f = state && state.base && state.base.facilities ? state.base.facilities : {};
@@ -81,7 +88,8 @@ export function monthlyIncome(state) {
   const rep = Number(state.resources && state.resources.REP) || 0;
   const K_res = clamp(0.80 + rep / 300, 0.80, 1.10);
   const readyUnits = (state.units || []).filter(u => u && u.status === 'ready').length;
-  const K_size = 0.80 + 0.02 * readyUnits;
+  // 规模系数按“出击编制 12 台”封顶：囤积大量备用机不会无限抬高拨款（P0 经济修复）
+  const K_size = clamp(0.80 + 0.02 * Math.min(12, readyUnits), 0.80, 1.04);
   const K_un = 0.80;
   const grant = Math.round(B * funding * K_res * K_size * K_un);
   const sponsor = Math.round(B * 0.02);
@@ -89,7 +97,10 @@ export function monthlyIncome(state) {
 }
 
 // 月支出：设施维护 + 机师薪 + 支援人员 + 机体维护 + 行政 + 训练/补给消耗
+// P0 经济修复：以上全部按运营通胀（4.5%/年）增长，与月收入同斜率 →
+// 名义结余随年代温和增长而不会凭空膨胀；维修/医疗/重建另计（见 repairTick / campaign）。
 export function monthlyExpense(state) {
+  const infl = ECON_INFL(state.year);
   const pilots = (state.pilots || []).filter(p => p && p.status !== 'dead' && p.status !== 'retired');
   let salary = 0;
   for (const p of pilots) {
@@ -104,8 +115,9 @@ export function monthlyExpense(state) {
   const fac = facilityUpkeep(state);
   const consume = 800; // 训练/补给/出击变动的月均摊（12 §2.1.3 变动支出）
   return {
-    facility: fac, salary: Math.round(salary), support, mech: Math.round(mechUpkeep), admin, consume,
-    total: Math.round(fac + salary + support + mechUpkeep + admin + consume)
+    facility: Math.round(fac * infl), salary: Math.round(salary * infl), support: Math.round(support * infl),
+    mech: Math.round(mechUpkeep * infl), admin: Math.round(admin * infl), consume: Math.round(consume * infl),
+    total: Math.round((fac + salary + support + mechUpkeep + admin + consume) * infl)
   };
 }
 
@@ -120,7 +132,8 @@ export function resourceTick(state) {
   const ready = (state.units || []).filter(u => u && u.status === 'ready').length;
   const supGain = 60 + ready * 2;
   const fuelGain = 50 + ready * 2;
-  const partGain = 8 + ready;
+  // 备件是维修的主要瓶颈：产量必须能覆盖“每场战斗的损伤”，否则维修雪崩（P0）
+  const partGain = 16 + ready * 2;
   addRes(state, 'SUP', supGain);
   addRes(state, 'FUEL', fuelGain);
   addRes(state, 'PART', partGain);
@@ -131,52 +144,75 @@ export function resourceTick(state) {
 }
 
 // 每周维修/医疗：
-// - 维修厂每周最多修复 Lv+1 台机体（12 §2.2.3）；维修点成本按 1.0 kCR/点（12 §2.4.2）
-// - 医疗每级每周治疗 1 名伤员，康复周数按 12 §2.3.4 的 ×(1−0.1×Lv) 加速
+// - 维修厂每周最多修复 Lv+1（+Lv/2 取整）台机体；按缺失 HP 收费（kCR）+ 备件，
+//   维修厂等级越高单价越低（12 §2.4.2）
+// - 医疗每级每周治疗 1 名伤员，消耗资金；资金不足时只能自然恢复（较慢）
+// 战后不再免费全修，修复是真实的资源消耗（P0 经济修复）。
 export function repairTick(state) {
   const lv = facilityLevel(state, 'repair');
   const medLv = facilityLevel(state, 'medical');
-  const capacity = lv + 1;
-  const report = { repaired: 0, healed: 0, spentCR: 0, spentPART: 0 };
+  const infl = ECON_INFL(state.year);
+  // 维修吞吐：Lv1 每周 4 台、Lv5 每周 12 台；维修厂等级越高，战损恢复越快（12 §2.2.3）
+  const capacity = 2 + 2 * lv;
+  const report = { repaired: 0, healed: 0, spentCR: 0, spentPART: 0, skipped: 0 };
 
-  const damaged = (state.units || []).filter(u => u && u.status !== 'destroyed' && (u.status === 'repair' || Number(u.hp) < Number(u.maxHp)));
+  // 轻伤优先：先把机体修到可用（按缺失 HP 升序），避免“满编等大修”
+  const damaged = (state.units || [])
+    .filter(u => u && u.status !== 'destroyed' && (u.status === 'repair' || Number(u.hp) < Number(u.maxHp)))
+    .sort((a, b) => (Number(a.maxHp) - Number(a.hp)) - (Number(b.maxHp) - Number(b.hp)));
   for (const u of damaged) {
     if (report.repaired >= capacity) break;
-    let missing = Math.max(0, Number(u.maxHp) - Number(u.hp));
-    // 允许少量维修（备件 2 + 资金），把大修摊到多周
-    const partCost = Math.min(4, Math.max(1, Math.ceil(missing / 40)));
-    if ((Number(state.resources.PART) || 0) < partCost) break;
-    const crCost = Math.min(Math.round(missing * 1.0), Math.round(60 + missing * 0.6));
-    if ((Number(state.resources.CR) || 0) < crCost) break;
+    const maxHp = Math.max(1, Number(u.maxHp) || 1);
+    const missing = Math.max(0, maxHp - Number(u.hp));
+    if (missing <= 0) continue;
+    // 维修点：缺失 HP × 单价 × 通胀 × 等级折扣（Lv1 约 1.5，Lv5 约 1.2 kCR/点）
+    const unitPrice = REPAIR_CR_PER_HP * Math.max(0.7, 1 - 0.06 * (lv - 1));
+    const crCost = Math.max(16, Math.round(missing * unitPrice * infl));
+    const partCost = Math.max(1, Math.min(4, Math.ceil(missing / 60)));
+    if ((Number(state.resources.PART) || 0) < partCost || (Number(state.resources.CR) || 0) < crCost) {
+      report.skipped++;
+      continue;
+    }
     addRes(state, 'PART', -partCost);
     addRes(state, 'CR', -crCost);
     report.spentPART += partCost;
     report.spentCR += crCost;
 
+    // 损毁机体修满前保持 repair（不能出击）；轻伤/中破机体修好后仍是 ready，可带伤编成
+    const wrecked = u.destroyedInBattle === true || Number(u.hp) <= 0;
     u.status = 'repair';
-    const perWeek = Math.max(1, Math.ceil(Number(u.maxHp) * 0.5));
-    u.hp = clamp(Number(u.hp) + perWeek, 0, Number(u.maxHp));
+    // 每周修复 50%（维修厂等级再 +5%/级）
+    const perWeek = Math.max(1, Math.ceil(maxHp * (0.5 + 0.05 * (lv - 1))));
+    u.hp = clamp(Number(u.hp) + perWeek, 0, maxHp);
     u.repairWeeks = Math.max(0, (Number(u.repairWeeks) || 0) - 1);
-    if (u.hp >= Number(u.maxHp)) {
-      u.hp = Number(u.maxHp);
+    if (u.hp >= maxHp) {
+      u.hp = maxHp;
       u.repairWeeks = 0;
+      u.status = 'ready';
+      u.destroyedInBattle = false;
+    } else if (!wrecked) {
+      // 轻伤：维修期间仍可出击（战斗按当前 HP 计算）
       u.status = 'ready';
     }
     report.repaired++;
   }
 
-  // 医疗：每级 1 人/周，康复周数 ×(1−0.1×Lv)
+  // 医疗：每级 1 人/周，收费；资金不足时不占用床位（自然恢复更慢）
+  const medCost = Math.max(15, Math.round(MED_CR_BASE * infl * Math.max(0.7, 1 - 0.08 * (medLv - 1))));
   const healRate = 1 / (1 - 0.1 * medLv);
   let slots = medLv;
   for (const p of (state.pilots || [])) {
     if (!p || Number(p.injuryWeeks) <= 0) continue;
-    if (slots > 0) {
+    const canTreat = slots > 0 && (Number(state.resources.CR) || 0) >= medCost;
+    if (canTreat) {
+      addRes(state, 'CR', -medCost);
+      report.spentCR += medCost;
       p.injuryWeeks = Math.max(0, Number(p.injuryWeeks) - healRate);
       p.fatigue = clamp((Number(p.fatigue) || 0) - 8, 0, 100);
       p.stress = clamp((Number(p.stress) || 0) - 4, 0, 100);
       slots--;
     } else {
-      // 没有床位也要自然恢复（较慢）
+      // 没有床位/没钱也自然恢复（较慢）
       p.injuryWeeks = Math.max(0, Number(p.injuryWeeks) - 0.6);
     }
     if (p.injuryWeeks <= 0) {
@@ -188,7 +224,6 @@ export function repairTick(state) {
     }
   }
 
-  // 超过维修厂容量的机体按自然修复推进（不花资源）
   return report;
 }
 
