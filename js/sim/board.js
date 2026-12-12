@@ -865,13 +865,20 @@ export function generateWeekBoard(state, opts = {}) {
   const fixedDay = mission ? spec.fixedBattleDay : (fixed ? fixed.day : null);
   const fixedType = mission ? 'battle' : (fixed ? 'fixed_event' : null);
 
+  // 每天用与未来预测相同的确定性种子生成，保证「未来两周预览」与实际到达时的格子一致。
+  const realRng = state.rng;
+  state.rng = predictSeed(state, state.week, 1);
   const tiles = [startTile(state)];
+  state.rng = realRng;
   for (let day = 2; day <= BOARD_DAYS; day++) {
     if (mission && day === spec.fixedBattleDay) { tiles.push(battleTile(state, mission, day)); continue; }
     if (fixed && day === fixed.day) { tiles.push(fixedEventTile(state, fixed, day)); continue; }
     const pool = tilePool(state);
+    state.rng = predictSeed(state, state.week, day);
     const type = weightedPick(state, pool, t => tileWeight(state, t));
-    tiles.push(makeTile(state, type || TILE_TYPE_MAP.get('white'), day));
+    const tile = makeTile(state, type || TILE_TYPE_MAP.get('white'), day);
+    state.rng = realRng;
+    tiles.push(tile);
   }
   ensureTileVariety(state, tiles);
 
@@ -1455,5 +1462,6 @@ export function selectTile(state, id) {
     reason: '旧接口 selectTile 已废弃，请用 playCard(state, cardId)'
   };
 }
+
 
 
