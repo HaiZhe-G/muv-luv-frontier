@@ -254,70 +254,69 @@ export function baseSummary(state) {
 }
 
 // ============================================================
-// 周训练盘设施联动（base 侧只读数据：设施等级 → 训练盘格子池 / 品质 / 卡位）
-// 说明：设施升级花费与月度收支保持原样（12 唯一源），这里只加“训练盘影响”数据，
+// 周训练盘设施联动（base 侧只读数据：设施等级 → 7 天日程格类型池 / 品质 / 手牌上限）
+// 说明：设施升级花费与月度收支保持原样（12 唯一源），这里只加“荣冠模式训练盘影响”数据，
 // 由 js/sim/board.js 消费、由基地页/概况页展示。
 // ============================================================
 
-// 每项设施解锁哪些训练盘格子类型（type 与 board.js TILE_TYPES 的 id 对齐）
+// 每项设施解锁哪些 7 天日程格类型（type 与 board.js TILE_TYPES 的 id 对齐）
+// 白/黄格由训练场 Lv1、蓝/红格由指挥 Lv1、绿格由宿舍 Lv1 解锁；其余设施解锁对应主题格。
 export const FACILITY_BOARD_LINK = Object.freeze({
   hangar: {
     label: '机库',
     unlocks: [
-      { type: 'hangar', name: '机库整备', minLevel: 1 },
-      { type: 'salvage', name: 'BETA 残骸回收', minLevel: 2 }
+      { type: 'hangar', name: '机库整备格', minLevel: 1 },
+      { type: 'salvage', name: 'BETA 残骸回收格', minLevel: 2 }
     ]
   },
   repair: {
     label: '维修厂',
-    unlocks: [{ type: 'refit', name: '改装工坊', minLevel: 1 }]
+    unlocks: [{ type: 'refit', name: '改装工坊格', minLevel: 1 }]
   },
   training: {
     label: '训练场',
     unlocks: [
-      { type: 'train', name: '普通训练', minLevel: 1 },
-      { type: 'special', name: '专项特训', minLevel: 2 },
-      { type: 'livefire', name: '实机演习', minLevel: 3 }
+      { type: 'white', name: '普通白格', minLevel: 1 },
+      { type: 'yellow', name: '训练效率黄格', minLevel: 1 },
+      { type: 'special', name: '专项特训格', minLevel: 2 }
     ]
   },
   simulator: {
     label: '模拟器',
     unlocks: [
-      { type: 'simulator', name: '模拟器特训', minLevel: 1 },
-      { type: 'tactics', name: '战术研习', minLevel: 2 }
+      { type: 'simulator', name: '模拟器特训格', minLevel: 1 },
+      { type: 'tactics', name: '战术研习格', minLevel: 2 }
     ]
   },
   medical: {
     label: '医疗',
-    unlocks: [{ type: 'medical', name: '医疗', minLevel: 1 }]
+    unlocks: [{ type: 'medical', name: '医疗格', minLevel: 1 }]
   },
   rnd: {
     label: '研发',
-    unlocks: [
-      { type: 'research', name: '科研', minLevel: 1 },
-      { type: 'analysis', name: '数据分析', minLevel: 2 }
-    ]
+    unlocks: [{ type: 'research', name: '科研格', minLevel: 1 }]
   },
   barracks: {
     label: '宿舍',
-    unlocks: [{ type: 'recovery', name: '恢复/疗养', minLevel: 1 }]
+    unlocks: [{ type: 'green', name: '回复绿格', minLevel: 1 }]
   },
   command: {
     label: '指挥',
     unlocks: [
-      { type: 'morale', name: '士气/宣传', minLevel: 1 },
-      { type: 'event', name: '事件', minLevel: 1 },
-      { type: 'intel', name: '情报', minLevel: 2 },
-      { type: 'diplomacy', name: '外交', minLevel: 2 },
-      { type: 'risky', name: '危险高收益', minLevel: 3 },
-      { type: 'joint', name: '联合演习', minLevel: 3 }
+      { type: 'blue', name: '好事件蓝格', minLevel: 1 },
+      { type: 'red', name: '坏事件红格', minLevel: 1 },
+      { type: 'morale', name: '士气格', minLevel: 1 },
+      { type: 'intel', name: '情报格', minLevel: 2 },
+      { type: 'diplomacy', name: '外交格', minLevel: 2 },
+      { type: 'risky', name: '危险高收益格', minLevel: 3 },
+      { type: 'joint', name: '联合演习格', minLevel: 3 }
     ]
   },
   supply: {
     label: '补给库',
     unlocks: [
-      { type: 'economy', name: '经济/拨款', minLevel: 1 },
-      { type: 'supply', name: '补给', minLevel: 1 }
+      { type: 'economy', name: '经济格', minLevel: 1 },
+      { type: 'supply', name: '补给格', minLevel: 1 }
     ]
   }
 });
@@ -326,6 +325,10 @@ export const FACILITY_BOARD_LINK = Object.freeze({
 export const BOARD_QUALITY_SHIFT_PER_LEVEL = 0.55;
 // 训练盘全局成长倍率（数值调参入口：卡/格子属性成长统一乘这个系数）
 export const BOARD_GROWTH_SCALE = 1.0;
+// 固定战斗大格所在天（荣冠模式：战斗周 day7 为不可越过的大格）
+export const BOARD_FIXED_BATTLE_DAY = 7;
+// 1 周 = 7 天（日程格数）
+export const BOARD_DAYS = 7;
 
 // 反查：训练盘格子类型 id → 中文名
 export function tileTypeName(typeId) {
@@ -364,6 +367,7 @@ export function boardFacilityBonus(state) {
     unlockedTypes,
     unlockedNames: unlockedTypes.map(tileTypeName),
     tileCount: spec.tileCount,
+    handSize: spec.handSize,
     maxCards: spec.maxCards,
     qualityShiftTraining: facilities.training ? facilities.training.qualityShift : 0,
     notes: Object.values(facilities).map(f => ({
@@ -377,14 +381,17 @@ export function boardFacilityBonus(state) {
   };
 }
 
-// 本周训练盘规模：格数 6—8（指挥 Lv3+ / 模拟器 Lv4+ 各 +1）、卡位 2—3（指挥 Lv3+ 解锁第 3 张）
+// 本周训练盘规模：1 周 = 7 天日程格（固定 7 格）；手牌上限 3—6（指挥设施决定）
 export function boardSpec(state) {
   const cmd = facilityLevel(state, 'command');
-  const sim = facilityLevel(state, 'simulator');
+  const handSize = clamp(3 + (cmd - 1), 3, 6);
   return {
-    tileCount: clamp(6 + (cmd >= 3 ? 1 : 0) + (sim >= 4 ? 1 : 0), 6, 8),
-    maxCards: 2 + (cmd >= 3 ? 1 : 0),
+    days: BOARD_DAYS,
+    tileCount: BOARD_DAYS,
+    handSize,
+    maxCards: handSize, // 旧字段兼容
     focusCap: 3,
+    fixedBattleDay: BOARD_FIXED_BATTLE_DAY,
     qualityShiftPerLevel: BOARD_QUALITY_SHIFT_PER_LEVEL,
     growthScale: BOARD_GROWTH_SCALE
   };

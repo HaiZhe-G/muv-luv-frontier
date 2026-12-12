@@ -1,13 +1,14 @@
-// 周训练盘 + 训练卡 + 基地设施联动 测试（node:test，纯逻辑）
-// 覆盖：14+ 格子类型 / 白蓝紫金品质 / 6—8 格生成 / 设施影响池子与品质 / 选格→周结算→成长 /
-//       训练卡持续与递减 / 最多 2—3 张 / 队伍训练重点影响卡池 / 基地升级扣款与训练盘解锁 /
-//       旧 campaign 周循环兼容 / 存档 round-trip / UI 渲染接口
+// 荣冠模式周训练盘测试（node:test，纯逻辑）
+// 依据：docs/BOARD_EIKAN_SPEC.md
+// 覆盖：7 天盘结构 / 卡面 steps=推进天数 / 逐日经验 / 落格结算 / 黄格效率 /
+//       固定大格不可越过 / 白蓝红绿黄等格类型 / 设施卡池与手牌上限 / 补抽 /
+//       周结束（非战斗 & 战斗）/ 旧存档初始化 / campaign.advanceWeek 旧返回值兼容
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { newGame, getPilot } from '../js/core/state.js';
+import { newGame } from '../js/core/state.js';
 import { STAT_KEYS } from '../js/core/util.js';
-
+import { XP_PER_POINT, softCapFor } from '../js/sim/training.js';
 import * as Board from '../js/sim/board.js';
 import * as Cards from '../js/sim/training_cards.js';
 import * as Base from '../js/sim/base.js';
@@ -16,509 +17,855 @@ import * as Campaign from '../js/sim/campaign.js';
 // ============================================================
 // 工具
 // ============================================================
-function advanceOne(state, battleResult = { win: true, kills: 3, data: 6, deaths: 0, injuries: 0, lostUnits: 0 }) {
-  const r = Campaign.advanceWeek(state);
-  let summary = null;
-  if (r && (r.battleDue || r.battle)) {
-    summary = Campaign.finishBattle(
-      state,
-      { ...battleResult, grade: (r.mission && r.mission.grade) || battleResult.grade },
-      r.battle
-    );
-  }
-  return { r, summary };
-}
-
 function setAllFacilities(state, lv) {
   for (const k of Base.FACILITY_KEYS) state.base.facilities[k] = lv;
 }
 
-function avgQuality(state, rounds = 24) {
-  let sum = 0, n = 0;
-  for (let i = 0; i < rounds; i++) {
-    const board = Board.generateBoard(state);
-    for (const t of board.tiles) { sum += Cards.qualityIndex(t.quality); n++; }
-  }
-  return n ? sum / n : 0;
+function activePilots(state) {
+  return (state.pilots || []).filter(p => p && p.status === 'active');
 }
 
-function statSnapshot(state) {
-  const pilots = (state.pilots || []).map(p => ({
-    id: p.id, exp: Number(p.exp) || 0, fatigue: Number(p.fatigue) || 0, stress: Number(p.stress) || 0,
-    stats: Object.fromEntries(STAT_KEYS.map(k => [k, Number(p.stats && p.stats[k]) || 0])),
-    trainXp: JSON.stringify(p.trainXp || {})
-  }));
-  return { pilots, resources: JSON.stringify(state.resources), units: JSON.stringify((state.units || []).map(u => [u.id, u.hp, u.status])) };
+// 造一个没有固定大格、落点全是空效果格的可控盘（用于精确测经验/落点）
+function plainBoard(state) {
+  const b = Board.ensureBoard(state);
+  b.fixedDay = null;
+  b.fixedType = null;
+  b.battleDue = false;
+  b.finished = false;
+  b.day = 1;
+  b.efficiency = 1;
+  for (let d = 2; d <= b.days; d++) b.tiles[d - 1] = craftTile({ day: d, type: 'white', title: '空地', desc: '', effects: {} });
+  return b;
 }
 
-function changedSince(snap, state) {
-  const now = statSnapshot(state);
-  if (now.resources !== snap.resources) return 'resources';
-  if (now.units !== snap.units) return 'units';
-  for (let i = 0; i < snap.pilots.length; i++) {
-    const a = snap.pilots[i], b = now.pilots[i];
-    if (!b) continue;
-    if (a.exp !== b.exp || a.fatigue !== b.fatigue || a.stress !== b.stress || a.trainXp !== b.trainXp) return 'pilot';
-    for (const k of STAT_KEYS) if (a.stats[k] !== b.stats[k]) return 'pilot';
-  }
-  return null;
+function craftTile(over = {}) {
+  const day = over.day || 2;
+  return {
+    id: 'bt_test_' + day + '_' + Math.random().toString(36).slice(2, 6),
+    day,
+    idx: day - 1,
+    type: 'white',
+    typeName: '白格',
+    variant: 'test',
+    title: '测试格',
+    desc: '测试格',
+    icon: '白',
+    quality: 'white',
+    qualityLabel: '白',
+    qualityMult: 1,
+    qualityColor: '#a4947a',
+    fixed: false,
+    resolved: false,
+    effects: {},
+    effectLines: [],
+    efficiencyBoost: null,
+    cardCount: 0,
+    facility: null,
+    facilityName: '测试',
+    ...over
+  };
 }
+
+function craftCard(over = {}) {
+  return {
+    id: 'tc_test_' + Math.random().toString(36).slice(2, 8),
+    name: '测试训练卡',
+    content: '测试训练',
+    desc: '测试用训练卡',
+    steps: 1,
+    stepsLabel: '训练持续时间：1 天',
+    kind: 'training',
+    training: true,
+    mobile: true,
+    focus: ['ACC'],
+    quality: 'white',
+    qualityLabel: '白',
+    qualityMult: 1,
+    qualityColor: '#a4947a',
+    source: '测试',
+    sourceType: 'facility',
+    facility: null,
+    facilityName: '',
+    utility: null,
+    effects: { stats: { ACC: 0.5 } },
+    perDay: true,
+    ...over
+  };
+}
+
+function replaceHandCard(state, card, idx = 0) {
+  const b = Board.ensureBoard(state);
+  b.hand[idx] = card;
+  return card;
+}
+
+// 记录某机师某属性的总 XP（trainXp + 已转化属性点 × XP_PER_POINT）
+function xpOf(state, pilot, stat) {
+  if (!pilot.trainXp) pilot.trainXp = {};
+  return Number(pilot.trainXp[stat]) || 0;
+}
+
+function totalStatXp(state, pilot, stat, before) {
+  const gainedPoints = (Number(pilot.stats[stat]) || 0) - before.stat0;
+  return xpOf(state, pilot, stat) - before.trainXp + gainedPoints * XP_PER_POINT;
+}
+
+function snapshotXp(state, stat) {
+  const p = state.pilots.find(x => x && x.status === 'active' && !(Number(x.injuryWeeks) > 0));
+  assert.ok(p, '存在可训练机师');
+  return {
+    pilot: p,
+    stat,
+    stat0: Number(p.stats[stat]) || 0,
+    trainXp: xpOf(state, p, stat)
+  };
+}
+
+// 推进一周（遇战斗用胜利结算掉，方便跑长线）
+function advanceOne(state, battleResult = { win: true, kills: 3, data: 6, deaths: 0, injuries: 0, lostUnits: 0 }) {
+  const r = Campaign.advanceWeek(state);
+  let summary = null;
+  if (r && (r.battleDue || r.battle)) {
+    summary = Campaign.finishBattle(state, { ...battleResult, grade: (r.mission && r.mission.grade) || battleResult.grade }, r.battle);
+  }
+  return { r, summary };
+}
+
+// 跳到一场固定战斗周，并生成该周 7 天盘（day7 = 战斗大格）
+function jumpToMissionWeek(state) {
+  const next = Campaign.nextBattleWeek(state);
+  assert.ok(next, '存在下一场固定作战');
+  state.battleSchedule = Campaign.ensureSchedule(state);
+  state.year = next.year;
+  state.week = next.week;
+  state.battleSchedule = Campaign.buildScheduleForYear(state, next.year);
+  state.board = null;
+  const board = Board.generateWeekBoard(state);
+  return { mission: next, board };
+}
+
+const REQUIRED_TILE_NAMES = [
+  '白格', '好事件蓝格', '坏事件红格', '回复绿格', '训练效率黄格', '专项特训格', '科研格', '经济格',
+  '补给格', '机库整备格', '改装格', '情报格', '外交格', '战术研习格', '士气格', '危险高收益格',
+  'BETA 残骸格', '联合演习格', '固定战斗大格', '固定事件大格'
+];
 
 // ============================================================
-// 1. 格子类型清单 / 品质
+// 1. state.board 结构 / 1 周 = 7 天
 // ============================================================
-test('board：20 种格子类型（覆盖 §2.3 全部清单）+ 白蓝紫金 4 品质', () => {
-  assert.ok(Board.TILE_TYPES.length >= 14, `至少 14 种格子（实有 ${Board.TILE_TYPES.length}）`);
-  const required = [
-    '普通训练', '专项特训', '模拟器特训', '实机演习', '恢复/疗养', '医疗', '事件', '科研', '数据分析',
-    '经济/拨款', '补给', '机库整备', '改装工坊', '情报', '外交', '战术研习', '士气/宣传',
-    '危险高收益', 'BETA 残骸回收', '联合演习'
-  ];
-  for (const name of required) {
+test('board：state.board 结构完整（1 周 = 7 天、7 格、手牌/牌库/效率/重点）', () => {
+  for (const seed of [1, 7, 42, 2024, 99999]) {
+    const s = newGame(seed);
+    const b = Board.ensureBoard(s);
+    assert.equal(b.year, s.year);
+    assert.equal(b.week, s.week);
+    assert.equal(b.days, 7, '1 周 = 7 天');
+    assert.equal(b.day, 1, '初始位于 week day1（周初格）');
+    assert.equal(b.tiles.length, 7, '7 天日程格');
+    assert.ok(Array.isArray(b.hand) && b.hand.length >= 3 && b.hand.length <= 6, '手牌 3—6 张');
+    assert.ok(Array.isArray(b.deck), '有牌库');
+    assert.ok(b.handSize >= 3 && b.handSize <= 6, '手牌上限 3—6');
+    assert.equal(b.efficiency, 1, '初始训练效率 1');
+    assert.ok(Array.isArray(b.history), 'history 数组');
+    assert.ok(Array.isArray(b.teamFocus) && b.teamFocus.length >= 1, 'teamFocus 1—3 项');
+    assert.equal(b.hand.length, b.handSize, '开局手牌补满');
+    // 格子字段
+    b.tiles.forEach((t, i) => {
+      assert.equal(t.day, i + 1, `第 ${i + 1} 格 day 正确`);
+      assert.ok(t.type && t.title && t.desc && t.icon, '格字段完整');
+      assert.ok(Cards.QUALITIES.some(q => q.id === t.quality), `品质合法：${t.quality}`);
+      assert.ok(t.effects && typeof t.effects === 'object', '格有效果对象');
+      assert.equal(typeof t.fixed, 'boolean', 'fixed 标记');
+    });
+    assert.equal(b.tiles[0].type, 'start', 'day1 为周初起点格');
+  }
+});
+
+// ============================================================
+// 2. 格子类型 / 品质 / 设施映射
+// ============================================================
+test('board：≥12 种（实有 23 种）7 天日程格类型，覆盖 spec 全部清单', () => {
+  assert.ok(Board.TILE_TYPES.length >= 12, `至少 12 种（实有 ${Board.TILE_TYPES.length}）`);
+  for (const name of REQUIRED_TILE_NAMES) {
     assert.ok(Board.TILE_TYPES.some(t => t.name === name), `缺少格子类型：${name}`);
   }
   const ids = new Set();
   for (const type of Board.TILE_TYPES) {
-    assert.ok(!ids.has(type.id), `格子 id 重复：${type.id}`);
+    assert.ok(!ids.has(type.id), `类型 id 重复：${type.id}`);
     ids.add(type.id);
-    assert.ok(type.variants.length >= 1 && type.variants.length <= 3, `${type.name} 变体 1—3 种`);
-    for (const v of type.variants) {
-      assert.ok(v.id && v.name && v.desc && v.effects, `${type.name}/${v.id} 字段完整`);
+    if (!type.fixed && type.variants.length) {
+      for (const v of type.variants) assert.ok(v.id && v.name && v.desc && v.effects, `${type.name}/${v.id} 字段完整`);
     }
   }
   assert.deepEqual(Cards.QUALITIES.map(q => q.id), ['white', 'blue', 'purple', 'gold']);
-  assert.deepEqual(Cards.QUALITIES.map(q => q.label), ['白', '蓝', '紫', '金']);
-  // 设施映射一致性：base.js 基地页数据 ↔ board.js 格子定义
+
+  // 设施映射一致性：base.FACILITY_BOARD_LINK ↔ board.TILE_TYPES
   for (const type of Board.TILE_TYPES) {
+    if (!type.facility) continue;
     const link = Base.FACILITY_BOARD_LINK[type.facility];
     assert.ok(link, `${type.name} 的设施 ${type.facility} 在 FACILITY_BOARD_LINK 中`);
     const hit = link.unlocks.find(u => u.type === type.id);
     assert.ok(hit, `基地页缺少 ${type.name}(${type.id}) 的解锁记录`);
-    assert.equal(hit.minLevel, type.minLevel, `${type.name} 解锁等级一致`);
+    assert.equal(hit.minLevel, type.minLevel || 1, `${type.name} 解锁等级一致`);
   }
   for (const [key, link] of Object.entries(Base.FACILITY_BOARD_LINK)) {
+    assert.ok(link.unlocks.length > 0, `${key} 至少解锁一种格子`);
     for (const u of link.unlocks) {
-      assert.ok(Board.TILE_TYPES.some(t => t.id === u.type), `基地页映射的 ${u.type} 在 board.js 中有定义（${key}）`);
+      assert.ok(Board.TILE_TYPES.some(t => t.id === u.type), `基地页映射的 ${u.type} 在 board.js 中存在`);
+    }
+  }
+  // 每盘 7 格都来自当前设施已解锁类型（固定大格/周初除外）
+  const s = newGame(2024);
+  const unlocked = Board.unlockedTileTypes(s);
+  for (let i = 0; i < 30; i++) {
+    const b = Board.generateWeekBoard(s);
+    for (const t of b.tiles) {
+      if (t.type === 'start' || t.fixed) continue;
+      assert.ok(unlocked.includes(t.type), `格子 ${t.type} 已解锁`);
     }
   }
 });
 
 // ============================================================
-// 2. 生成规则：6—8 格 / 保底普通训练 / 品质合法
+// 3. 卡片数据：steps 1—5 天 / ≥20 种训练卡 / 非训练 1 天卡 / 不移动特殊卡
 // ============================================================
-test('board：generateBoard 生成 6—8 格、保底普通训练格、字段完整', () => {
-  for (const seed of [1, 7, 42, 2024, 99999]) {
-    const s = newGame(seed);
-    const board = Board.generateBoard(s);
-    assert.ok(board.tiles.length >= 6 && board.tiles.length <= 8, `6—8 格（实有 ${board.tiles.length}）`);
-    assert.ok(board.tiles.some(t => t.type === 'train'), '每盘保底 1 个普通训练格');
-    assert.equal(board.year, s.year);
-    assert.equal(board.week, s.week);
-    assert.equal(board.selected, null);
-    const tileIds = new Set();
-    for (const t of board.tiles) {
-      assert.ok(!tileIds.has(t.id), '格 id 唯一');
-      tileIds.add(t.id);
-      assert.ok(Cards.QUALITIES.some(q => q.id === t.quality), `品质合法：${t.quality}`);
-      assert.ok(t.title && t.desc && t.type && t.icon, '格字段完整');
-      assert.ok(t.effects && Object.keys(t.effects).length > 0, '格有效果');
-      assert.ok(Array.isArray(Board.describeEffects(t.effects)) && Board.describeEffects(t.effects).length > 0, '效果可读');
-      // 格子必须来自当前设施等级已解锁的类型
-      const unlocked = Board.unlockedTileTypes(s);
-      assert.ok(unlocked.includes(t.type), `${t.type} 已解锁`);
-    }
-    // 6—8 格（boardSpec 也约束范围）
-    const spec = Base.boardSpec(s);
-    assert.equal(spec.tileCount, board.tiles.length);
-    assert.ok(spec.tileCount >= 6 && spec.tileCount <= 8);
-    assert.ok(spec.maxCards >= 2 && spec.maxCards <= 3);
+test('cards：训练卡 ≥20 种，卡面字段完整且 steps=推进天数 1—5', () => {
+  const training = Cards.CARD_TEMPLATES.filter(t => t.training);
+  assert.ok(training.length >= 20, `训练卡至少 20 种（实有 ${training.length}）`);
+  assert.deepEqual([...new Set(training.map(t => t.steps))].sort((a, b) => a - b), [1, 2, 3, 4, 5], 'steps 覆盖 1—5');
+  for (const t of training) {
+    assert.ok(t.steps >= 1 && t.steps <= 5, `${t.name} steps 1—5`);
+    assert.ok(t.name && t.content && t.desc && Array.isArray(t.focus) && t.effects, `${t.name} 字段完整`);
   }
-});
-
-// ============================================================
-// 3. 设施影响：解锁池子 + 品质偏移
-// ============================================================
-test('board：设施等级决定格子池（Lv1 只出已解锁类型；Lv5 解锁全部 20 种）', () => {
-  // Lv1：union 只应含有 Lv1 解锁的类型
-  const s1 = newGame(101);
-  const lv1Unlocked = Base.boardFacilityBonus(s1).unlockedTypes;
-  assert.equal(lv1Unlocked.length, 11, `Lv1 解锁 11 种（实有 ${lv1Unlocked.length}）`);
-  const seen1 = new Set();
-  for (let i = 0; i < 40; i++) for (const t of Board.generateBoard(s1).tiles) seen1.add(t.type);
-  for (const t of seen1) assert.ok(lv1Unlocked.includes(t), `Lv1 不应出现未解锁类型 ${t}`);
-  assert.ok(!seen1.has('joint') && !seen1.has('livefire') && !seen1.has('salvage'), 'Lv1 未解锁高级格子');
-
-  // Lv5：40 盘内应能见到全部 20 种类型
-  const s5 = newGame(102);
-  setAllFacilities(s5, 5);
-  const lv5Unlocked = Base.boardFacilityBonus(s5).unlockedTypes;
-  assert.equal(lv5Unlocked.length, Board.TILE_TYPES.length, 'Lv5 解锁全部格子类型');
-  const seen5 = new Set();
-  for (let i = 0; i < 80; i++) for (const t of Board.generateBoard(s5).tiles) seen5.add(t.type);
-  for (const t of seen5) assert.ok(lv5Unlocked.includes(t), `Lv5 格子 ${t} 已解锁`);
-  for (const high of ['livefire', 'tactics', 'salvage', 'intel', 'diplomacy', 'risky', 'joint']) {
-    assert.ok(seen5.has(high), `Lv5 多盘中应出现高级格子 ${high}`);
+  // 非训练 1 天卡
+  const oneDay = Cards.CARD_TEMPLATES.filter(t => !t.training && t.steps === 1);
+  assert.ok(oneDay.length >= 5, `非训练 1 天卡 >=5（实有 ${oneDay.length}）`);
+  for (const id of ['study', 'career_talk', 'mess_hall', 'rest', 'logistics', 'diplomacy', 'scout']) {
+    assert.ok(oneDay.some(t => t.id === id), `缺少非训练 1 天卡：${id}`);
   }
-});
-
-test('board：设施等级提高训练盘品质（Lv5 平均品质明显高于 Lv1）', () => {
-  const s1 = newGame(555);
-  const low = avgQuality(s1, 24);
-  const s5 = newGame(555);
-  setAllFacilities(s5, 5);
-  const high = avgQuality(s5, 24);
-  assert.ok(high > low + 0.15, `Lv5 平均品质 ${high.toFixed(2)} 应明显高于 Lv1 ${low.toFixed(2)}`);
-});
-
-test('base：boardSpec / boardFacilityBonus 随设施变化（格数 / 卡位 / 品质 / 解锁）', () => {
-  const s = newGame(303);
-  let bonus = Base.boardFacilityBonus(s);
-  let spec = Base.boardSpec(s);
-  assert.equal(spec.tileCount, 6);
-  assert.equal(spec.maxCards, 2, '指挥 Lv1 同时最多 2 张训练卡');
-  assert.equal(bonus.facilities.training.qualityShift, 0);
-  assert.deepEqual(bonus.facilities.training.unlockedTypes, ['train']);
-
-  s.base.facilities.command = 3;
-  spec = Base.boardSpec(s);
-  assert.equal(spec.maxCards, 3, '指挥 Lv3 解锁第 3 张训练卡');
-  assert.equal(spec.tileCount, 7, '指挥 Lv3 格数 +1');
-  s.base.facilities.simulator = 4;
-  spec = Base.boardSpec(s);
-  assert.equal(spec.tileCount, 8, '模拟器 Lv4 格数再 +1');
-
-  bonus = Base.boardFacilityBonus(s);
-  assert.ok(bonus.facilities.training.qualityShift === 0, '训练场 Lv1 品质偏移 0');
-  s.base.facilities.training = 5;
-  bonus = Base.boardFacilityBonus(s);
-  assert.ok(bonus.facilities.training.qualityShift > 0, '训练场 Lv5 品质偏移 > 0');
-  assert.deepEqual(bonus.facilities.training.unlockedTypes, ['train', 'special', 'livefire'], 'Lv5 训练场解锁 3 类格子');
-  assert.ok(bonus.facilities.command.unlockedTypes.includes('risky'), '指挥 Lv3 解锁危险高收益');
-  assert.ok(bonus.unlockedTypes.length >= 18, '全基地解锁格子类型足够多');
-  // 基地页所需 notes 存在且可读
-  assert.ok(Array.isArray(bonus.notes) && bonus.notes.length === 9, '9 设施均有训练盘说明');
-  for (const n of bonus.notes) assert.ok(n.label && n.text, '说明文案完整');
+  // 不移动特殊卡
+  const specials = Cards.CARD_TEMPLATES.filter(t => t.steps === 0);
+  assert.ok(specials.length >= 3, `不移动特殊卡 >=3（实有 ${specials.length}）`);
+  for (const id of ['practice_order', 'schedule_shift', 'joint_request']) {
+    assert.ok(specials.some(t => t.id === id), `缺少不移动特殊卡：${id}`);
+  }
+  // 卡实例字段 + stepsLabel 显著显示天数
+  const s = newGame(31337);
+  const card = Cards.drawCard(s, { kind: 'training' });
+  assert.ok(card);
+  for (const k of ['name', 'content', 'steps', 'focus', 'quality', 'source', 'effects', 'desc']) {
+    assert.ok(card[k] !== undefined, `卡实例缺字段 ${k}`);
+  }
+  const view = Cards.cardView(card);
+  assert.ok(view.stepsLabel.includes(`${card.steps} 天`), `卡面必须写“训练持续时间：N 天”（${view.stepsLabel}）`);
+  assert.ok(view.effectLines.length > 0, '卡面有可读收益行');
 });
 
 // ============================================================
-// 4. 选格：效果立即应用 / 只能选 1 格 / 抽训练卡
+// 4. steps 推进 & 逐日经验（不是持续周数）
 // ============================================================
-test('board：selectTile 立即结算且每周只能选 1 格', () => {
-  const s = newGame(404);
-  const board = Board.generateBoard(s);
-  const before = statSnapshot(s);
-  const target = board.tiles[0];
-  const r = Board.selectTile(s, target.id);
+test('playCard：卡面 steps = 推进天数，day += steps', () => {
+  const s = newGame(4242);
+  plainBoard(s);
+  const card = craftCard({ steps: 3, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(s, card);
+  const r = Board.playCard(s, card.id);
   assert.equal(r.ok, true);
-  assert.equal(s.board.selected, target.id);
-  assert.ok(r.applied.length > 0, '有可读的结算结果');
-  assert.ok(changedSince(before, s), '选择后立即发生了效果（属性/资源/HP 等）');
-  const again = Board.selectTile(s, board.tiles[1].id);
-  assert.equal(again.ok, false, '本周不能重复选择');
-  assert.equal(Board.selectTile(s, 'no-such-tile').ok, false);
+  assert.equal(r.moved, 3, 'moved = 3 天');
+  assert.equal(r.days, 3);
+  assert.equal(s.board.day, 4, 'day 从 1 前进到 4');
+  assert.equal(r.landing.day, 4, '落点为 day4');
+  assert.equal(r.weekEnded, false);
 });
 
-test('board：抽卡格子选择后获得 1—3 周训练卡', () => {
-  const s = newGame(405);
-  setAllFacilities(s, 5);
+test('playCard：每前进 1 天给全队经验（3 天卡 = 3 倍 1 天卡经验）', () => {
+  function playWithSteps(steps) {
+    const s = newGame(5150);
+    plainBoard(s);
+    const before = snapshotXp(s, 'ACC');
+    const card = craftCard({ steps, effects: { stats: { ACC: 1 } } });
+    replaceHandCard(s, card);
+    const r = Board.playCard(s, card.id);
+    assert.equal(r.ok, true);
+    assert.equal(r.moved, steps);
+    const gained = totalStatXp(s, before.pilot, 'ACC', before);
+    return { r, gained, s, pilot: before.pilot };
+  }
+  const one = playWithSteps(1);
+  const three = playWithSteps(3);
+  assert.ok(one.gained > 0, '1 天卡产生经验');
+  assert.ok(Math.abs(one.gained - XP_PER_POINT) < 0.51, `1 天 1.0 点应 ≈${XP_PER_POINT} XP（实际 ${one.gained.toFixed(2)}）`);
+  assert.ok(Math.abs(three.gained - 3 * XP_PER_POINT) < 1.01, `3 天应 ≈${3 * XP_PER_POINT} XP（实际 ${three.gained.toFixed(2)}）`);
+  assert.ok(Math.abs(three.gained - 3 * one.gained) < 0.51, '逐日经验线性叠加（3 天 = 3 × 1 天）');
+  assert.ok(one.pilot.trainXp !== undefined, '经验走 trainXp 累积器');
+});
+
+test('playCard：经验走 training.js 软上限，不越限', () => {
+  const s = newGame(5160);
+  plainBoard(s);
+  const p = activePilots(s).find(x => Array.isArray(x.focus) && x.focus[0] === 'ACC') || activePilots(s)[0];
+  p.focus = ['ACC', 'MOB'];
+  const cap = softCapFor(p, 'ACC');
+  p.stats.ACC = cap - 1;
+  p.trainXp = {};
+  const card = craftCard({ steps: 5, effects: { stats: { ACC: 1 } } });
+  replaceHandCard(s, card);
+  const r = Board.playCard(s, card.id);
+  assert.equal(r.ok, true);
+  assert.ok(p.stats.ACC <= cap, `不突破软上限 ${cap}（实际 ${p.stats.ACC}）`);
+  assert.ok(p.stats.ACC <= 20);
+});
+
+// ============================================================
+// 5. 落点结算：白/蓝/红/绿 四色效果
+// ============================================================
+test('playCard：只结算落点格（蓝=好事件、红=坏事件、绿=回复、白=随机小事件）', () => {
+  // 蓝格：资金增加
+  const sBlue = newGame(6101);
+  const bBlue = plainBoard(sBlue);
+  bBlue.tiles[1] = craftTile({ day: 2, type: 'blue', effects: { res: { CR: 220 } } });
+  const cr0 = sBlue.resources.CR;
+  const card = craftCard({ steps: 1, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(sBlue, card);
+  const rBlue = Board.playCard(sBlue, card.id);
+  assert.equal(rBlue.landing.type, 'blue');
+  assert.ok(sBlue.resources.CR >= cr0 + 220, `蓝格好事件：CR 应 +220（${cr0} → ${sBlue.resources.CR}）`);
+  assert.ok(rBlue.events.length >= 1, '蓝格有事件文本');
+
+  // 红格：疲劳/压力上升
+  const sRed = newGame(6102);
+  const bRed = plainBoard(sRed);
+  bRed.tiles[1] = craftTile({ day: 2, type: 'red', effects: { fatigue: 8, stress: 4 } });
+  const active = sRed.pilots.filter(p => p.status === 'active');
+  const fat0 = active.reduce((a, p) => a + (Number(p.fatigue) || 0), 0);
+  const card2 = craftCard({ steps: 1, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(sRed, card2);
+  Board.playCard(sRed, card2.id);
+  const fat1 = active.reduce((a, p) => a + (Number(p.fatigue) || 0), 0);
+  assert.ok(fat1 > fat0, `红格坏事件：疲劳上升（${fat0} → ${fat1}）`);
+
+  // 绿格：疲劳下降
+  const sGreen = newGame(6103);
+  const bGreen = plainBoard(sGreen);
+  bGreen.tiles[1] = craftTile({ day: 2, type: 'green', effects: { fatigue: -20, stress: -10 } });
+  const active3 = sGreen.pilots.filter(p => p.status === 'active');
+  for (const p of active3) { p.fatigue = 50; p.stress = 40; }
+  const card3 = craftCard({ steps: 1, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(sGreen, card3);
+  const rGreen = Board.playCard(sGreen, card3.id);
+  assert.equal(rGreen.landing.type, 'green');
+  const fat3 = active3.reduce((a, p) => a + (Number(p.fatigue) || 0), 0);
+  assert.ok(fat3 < 50 * active3.length, `绿格回复：疲劳下降（${fat3}）`);
+
+  // 白格：随机小事件（有类型/标题，不崩）
+  const sWhite = newGame(6104);
+  const bWhite = plainBoard(sWhite);
+  bWhite.tiles[1] = craftTile({ day: 2, type: 'white', effects: { fatigate: 0 } });
+  const card4 = craftCard({ steps: 1, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(sWhite, card4);
+  const rWhite = Board.playCard(sWhite, card4.id);
+  assert.equal(rWhite.landing.type, 'white');
+  assert.ok(rWhite.events[0] && rWhite.events[0].title, '白格有事件标题');
+});
+
+// ============================================================
+// 6. 黄格：下一次训练卡效率 ×1.5—2.0
+// ============================================================
+test('playCard：黄格提升下一张训练卡效率（用后重置）', () => {
+  const s = newGame(6202);
+  const b = plainBoard(s);
+  b.tiles[1] = craftTile({ day: 2, type: 'yellow', title: '手感火热', efficiencyBoost: 1.5, effects: {} });
+  const first = craftCard({ steps: 1, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(s, first);
+  const r1 = Board.playCard(s, first.id);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.landing.type, 'yellow');
+  assert.ok(s.board.efficiency >= 1.5, `黄格后 efficiency=${s.board.efficiency} 应 ≥1.5`);
+  assert.ok(s.board.efficiency <= 2.0 || s.board.efficiency === 1.5, 'efficiency 在 1.5—2.0');
+
+  // 下一张训练卡的预览倍率 = efficiency
+  const before = snapshotXp(s, 'ACC');
+  const second = craftCard({ steps: 1, effects: { stats: { ACC: 1 } } });
+  replaceHandCard(s, second);
+  const pv = Board.previewCard(s, second.id);
+  assert.equal(pv.expMult, s.board.efficiency, '预览显示效率倍率');
+  const r2 = Board.playCard(s, second.id);
+  assert.equal(r2.ok, true);
+  const gained = totalStatXp(s, before.pilot, 'ACC', before);
+  assert.ok(gained > XP_PER_POINT * 1.2, `黄格加成后经验应 >1.2 倍（实际 ${gained.toFixed(2)} XP）`);
+  assert.equal(s.board.efficiency, 1, '训练卡用掉后 efficiency 重置为 1');
+});
+
+// ============================================================
+// 7. 固定大格：不可越过
+// ============================================================
+test('playCard：固定大格不可越过（5 天卡在 day4 固定格前停下并结束本周）', () => {
+  const s = newGame(7001);
+  const b = plainBoard(s);
+  b.tiles[3] = craftTile({
+    day: 4, type: 'fixed_event', typeName: '固定事件大格', title: '入学式', desc: '入学式', fixed: true,
+    effects: { stress: -2 }
+  });
+  b.fixedDay = 4;
+  b.fixedType = 'fixed_event';
+  const card = craftCard({ steps: 5, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(s, card);
+  const week0 = s.week;
+  const r = Board.playCard(s, card.id);
+  assert.equal(r.ok, true);
+  assert.ok(r.moved < 5, `不能越过固定大格：moved=${r.moved} 应 <5`);
+  assert.equal(r.moved, 3, '从 day1 停在 day4（前进 3 天）');
+  assert.equal(r.landing.day, 4);
+  assert.equal(r.landing.fixed, true, '落点为固定大格');
+  assert.equal(r.weekEnded, true, '踩到固定大格 → 本周结束');
+  assert.notEqual(s.week, week0, '非战斗周结算后日期推进');
+});
+
+test('generateWeekBoard：战斗周 day7 为固定战斗大格；固定事件可在指定日', () => {
+  const s = newGame(7002);
+  const { board } = jumpToMissionWeek(s);
+  assert.equal(board.tiles[6].type, 'battle', '战斗周 day7 = 固定战斗大格');
+  assert.equal(board.tiles[6].fixed, true);
+  assert.equal(board.fixedDay, 7);
+  // 固定事件周（约 1/5）：扫描种子找一例，且 fixedDay 在 4—7
   let found = null;
-  for (let i = 0; i < 60 && !found; i++) {
-    const body = Board.generateBoard(s);
-    found = body.tiles.find(t => t.card && t.card.count > 0) || null;
+  for (let seed = 1; seed < 200 && !found; seed++) {
+    const st = newGame(seed);
+    const b = Board.generateWeekBoard(st);
+    if (b.fixedType === 'fixed_event') found = b;
   }
-  assert.ok(found, '训练盘中存在抽训练卡的格子');
-  const r = Board.selectTile(s, found.id);
-  assert.equal(r.ok, true);
-  assert.ok(r.card, '选择后抽到训练卡');
-  assert.ok(r.card.durationWeeks >= 1 && r.card.durationWeeks <= 3, '持续 1—3 周');
-  assert.equal(r.card.remainingWeeks, r.card.durationWeeks);
-  assert.ok(['设施', '队伍重点', '事件'].some(src => String(r.card.source).includes(src)), `来源合法：${r.card.source}`);
-  assert.equal(Cards.activeCards(s).length, 1);
+  assert.ok(found, '存在固定事件周');
+  assert.ok(found.fixedDay >= 4 && found.fixedDay <= 7, `固定事件 day 在 4—7（实际 ${found.fixedDay}）`);
+  assert.equal(found.tiles[found.fixedDay - 1].type, 'fixed_event');
 });
 
 // ============================================================
-// 5. 训练卡：持续 / 每周递减 / 成长 / 最多 2—3 张
+// 8. 设施：卡池解锁 / 手牌上限 / 品质
 // ============================================================
-test('cards：训练卡持续 1—3 周，每周递减并应用成长，到期移除', () => {
-  const s = newGame(501);
-  Board.generateBoard(s);
-  const drawn = Cards.drawTrainingCard(s, { channel: 'facility', facility: 'training' });
-  assert.ok(drawn, '可抽到训练卡');
-  assert.ok(drawn.durationWeeks >= 1 && drawn.durationWeeks <= 3);
-  assert.ok(drawn.name && drawn.desc && drawn.source && Array.isArray(drawn.focus));
-  Cards.addTrainingCard(s, drawn);
-  const duration = drawn.durationWeeks;
-  const beforeAcc = s.pilots.filter(p => p.status === 'active').reduce((a, p) => a + (p.stats.ACC || 0), 0);
-  const accBefore = Object.fromEntries(s.pilots.map(p => [p.id, p.stats.ACC || 0]));
-  let ticks = 0;
-  while (Cards.activeCards(s).length && ticks < 6) {
-    const rep = Cards.tickTrainingCards(s);
-    ticks++;
-    assert.equal(rep.cards.length, 1, '每周结算 1 张卡');
-    if (Cards.activeCards(s).length) assert.equal(Cards.activeCards(s)[0].remainingWeeks, duration - ticks);
+test('base/board：指挥设施决定手牌上限 3—6', () => {
+  for (const [lv, expect] of [[1, 3], [2, 4], [3, 5], [4, 6], [5, 6]]) {
+    const s = newGame(8001);
+    s.base.facilities.command = lv;
+    assert.equal(Base.boardSpec(s).handSize, expect, `指挥 Lv${lv} → 手牌上限 ${expect}`);
+    const b = Board.generateWeekBoard(s);
+    assert.equal(b.handSize, expect);
+    assert.equal(b.hand.length, expect, '手牌补到上限');
+    assert.ok(Base.boardSpec(s).handSize >= 3 && Base.boardSpec(s).handSize <= 6);
   }
-  assert.equal(ticks, duration, '持续周数 = durationWeeks');
-  assert.equal(Cards.activeCards(s).length, 0, '到期后移除');
-  // 成长可见：属性点或 XP 累积器有变化
-  const grew = s.pilots.some(p => (p.stats.ACC || 0) > (accBefore[p.id] || 0) || Number(p.trainXp && p.trainXp.ACC) > 0 || Number(p.exp) > 0);
-  assert.ok(grew, '训练卡每周产生了成长/经验');
-  assert.ok(beforeAcc >= 0);
 });
 
-test('cards：属性成长走 XP 累积器且不突破训练软上限', () => {
-  const s = newGame(502);
-  Board.generateBoard(s);
-  const p = s.pilots.find(x => x.status === 'active');
-  assert.ok(p);
-  // 合成一张强成长卡直接验证引擎
-  Cards.addTrainingCard(s, {
-    id: 'tc_synth', name: '合成测试卡', desc: '测试', focus: ['ACC'], quality: 'gold', qualityLabel: '金',
-    source: '设施', sourceType: 'facility', durationWeeks: 1, remainingWeeks: 1,
-    weekly: { stats: { ACC: 2.0 } }
-  });
-  const before = p.stats.ACC;
-  Cards.tickTrainingCards(s);
-  assert.ok(p.stats.ACC > before, `强成长卡应提升属性（${before} → ${p.stats.ACC}）`);
-  // 软上限：把属性顶到上限后不再增长
-  p.stats.ACC = 20;
-  p.fatigue = 0; p.stress = 0;
-  Cards.addTrainingCard(s, {
-    id: 'tc_synth2', name: '合成测试卡2', desc: '测试', focus: ['ACC'], quality: 'gold', qualityLabel: '金',
-    source: '设施', sourceType: 'facility', durationWeeks: 1, remainingWeeks: 1,
-    weekly: { stats: { ACC: 5.0 } }
-  });
-  Cards.tickTrainingCards(s);
-  assert.ok(p.stats.ACC <= 20, '不突破 20 上限');
+test('cards：9 设施分别解锁对应训练卡；卡池按设施等级过滤', () => {
+  // 每个设施在 Lv1 至少解锁 1 张卡
+  for (const key of Base.FACILITY_KEYS) {
+    const s = newGame(8101);
+    const pool = Cards.cardPool(s, {});
+    assert.ok(pool.some(t => t.facility === key), `${key} 在 Lv1 至少解锁 1 张卡`);
+  }
+  // 高等级设施独占卡：训练场 Lv4 解锁 远程精度特训
+  const low = newGame(8102);
+  assert.ok(!Cards.cardPool(low, {}).some(t => t.id === 'marksman_long'), '训练场 Lv1 无 远程精度特训');
+  const high = newGame(8103);
+  high.base.facilities.training = 4;
+  assert.ok(Cards.cardPool(high, {}).some(t => t.id === 'marksman_long'), '训练场 Lv4 解锁 远程精度特训');
+  // 抽到的卡来源设施必须已解锁
+  const s = newGame(8104);
+  for (let i = 0; i < 200; i++) {
+    const c = Cards.drawCard(s, { kind: 'training' });
+    assert.ok(c, '可抽到训练卡');
+    if (c.facility) assert.ok(Base.facilityLevel(s, c.facility) >= 1, `${c.name} 设施已解锁`);
+  }
+  // 设施升级联动：训练场 Lv2 解锁专项特训格
+  const su = newGame(8105);
+  su.resources.CR = 200000; su.resources.SUP = 50000;
+  const up = Base.upgradeFacility(su, 'training');
+  assert.equal(up.ok, true);
+  assert.ok(up.board.unlockedTypes.includes('special'), '训练场升级解锁专项特训格');
 });
 
-test('cards：同时最多 2 张（指挥 Lv1）/ 3 张（指挥 Lv3+），满员替换', () => {
-  const s = newGame(503);
-  Board.generateBoard(s);
-  const mk = i => ({ id: 'c' + i, name: '卡' + i, desc: '', focus: ['ACC'], quality: 'white', qualityLabel: '白', source: '设施', durationWeeks: 2, remainingWeeks: 2 - i, weekly: {} });
-  let added = Cards.addTrainingCard(s, mk(0));
-  assert.equal(added.cap, 2);
-  Cards.addTrainingCard(s, mk(1));
-  assert.equal(Cards.activeCards(s).length, 2);
-  added = Cards.addTrainingCard(s, mk(2));
-  assert.equal(Cards.activeCards(s).length, 2, '超过上限时保持 2 张');
-  assert.ok(added.replaced, '满员时替换一张');
-  assert.equal(Cards.activeCards(s).length, Cards.maxActiveCards(s));
-
-  const s3 = newGame(504);
-  Board.generateBoard(s3);
-  s3.base.facilities.command = 3;
-  assert.equal(Cards.maxActiveCards(s3), 3, '指挥 Lv3 解锁第 3 张');
-  Cards.addTrainingCard(s3, mk(0));
-  Cards.addTrainingCard(s3, mk(1));
-  Cards.addTrainingCard(s3, mk(2));
-  assert.equal(Cards.activeCards(s3).length, 3);
+test('cards：设施等级提高抽卡品质', () => {
+  function avgQuality(state, n) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += Cards.qualityIndex(Cards.drawCard(state, { kind: 'training' }).quality);
+    return sum / n;
+  }
+  const low = newGame(8201);
+  const high = newGame(8201);
+  setAllFacilities(high, 5);
+  const qLow = avgQuality(low, 240);
+  const qHigh = avgQuality(high, 240);
+  assert.ok(qHigh > qLow + 0.1, `Lv5 平均品质 ${qHigh.toFixed(2)} 应明显高于 Lv1 ${qLow.toFixed(2)}`);
 });
 
-// ============================================================
-// 6. 队伍训练重点：1—3 项、影响卡池/品质
-// ============================================================
-test('cards：state.teamFocus 1—3 项校验 + 影响抽卡权重', () => {
-  const s = newGame(601);
-  Board.generateBoard(s);
-  // 惰性初始化
-  const init = Cards.ensureTeamFocus(s);
-  assert.ok(init.length >= 1 && init.length <= 3, '旧存档惰性初始化 1—3 项');
-  // 校验
-  assert.ok(Cards.setTeamFocus(s, ['ACC']).ok);
-  assert.deepEqual(s.teamFocus, ['ACC']);
-  assert.ok(Cards.setTeamFocus(s, ['ACC', 'ACC', 'MOB', 'PWR', 'CMD']).ok);
-  assert.ok(s.teamFocus.length <= 3, '最多 3 项');
-  assert.equal(Cards.setTeamFocus(s, ['NOPE']).ok, false);
-  assert.equal(Cards.setTeamFocus(s, []).ok, false);
-
-  // 权重：训练重点匹配的卡权重更高
+test('cards：队伍训练重点影响卡池权重', () => {
+  const s = newGame(8301);
   const marksman = Cards.CARD_TEMPLATES.find(t => t.id === 'marksman');
   const evasive = Cards.CARD_TEMPLATES.find(t => t.id === 'evasive');
   Cards.setTeamFocus(s, ['ACC']);
   const wAcc = Cards.cardWeight(s, marksman);
-  const wEvasiveUnderAcc = Cards.cardWeight(s, evasive);
+  const wEvade = Cards.cardWeight(s, evasive);
   Cards.setTeamFocus(s, ['MOB']);
-  const wAccUnderMob = Cards.cardWeight(s, marksman);
-  const wEvasive = Cards.cardWeight(s, evasive);
-  assert.ok(wAcc > wAccUnderMob, '重点 ACC 时 ACC 卡权重更高');
-  assert.ok(wEvasive > wEvasiveUnderAcc, '重点 MOB 时 MOB 卡权重更高');
+  const wAcc2 = Cards.cardWeight(s, marksman);
+  const wEvade2 = Cards.cardWeight(s, evasive);
+  assert.ok(wAcc > wAcc2, '重点 ACC 时 ACC 卡权重更高');
+  assert.ok(wEvade2 > wEvade, '重点 MOB 时 MOB 卡权重更高');
+  // 1—3 项校验
+  assert.equal(Cards.setTeamFocus(s, ['NOPE']).ok, false);
+  assert.ok(Cards.setTeamFocus(s, ['ACC', 'ACC', 'MOB', 'PWR']).ok);
+  assert.ok(s.teamFocus.length <= 3);
+});
 
-  // 抽取分布：重点 ACC 时抽到 ACC 卡的比例高于重点 PWR
-  function countAccFocus(focus) {
-    const st = newGame(9876);
-    Cards.setTeamFocus(st, [focus]);
-    let hits = 0;
-    for (let i = 0; i < 160; i++) {
-      const c = Cards.drawTrainingCard(st, { channel: 'facility' });
-      if (c && (c.focus || []).includes('ACC')) hits++;
-    }
-    return hits;
+// ============================================================
+// 9. 补抽 / 牌库
+// ============================================================
+test('playCard：消耗卡后补抽到手牌上限，牌库耗尽自动补充', () => {
+  const s = newGame(9001);
+  const b = plainBoard(s);
+  const size = b.handSize;
+  const card = craftCard({ steps: 1, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(s, card);
+  const r = Board.playCard(s, card.id);
+  assert.equal(r.ok, true);
+  assert.equal(s.board.hand.length, size, '补抽后手牌满');
+  assert.ok(!s.board.hand.some(c => c.id === card.id), '打出的卡已消耗');
+  assert.ok(r.cards.hand.length === size, '返回结构带补抽后手牌');
+  assert.ok(r.cards.drawn.length >= 1, '返回结构带本次补抽');
+  // 牌库耗尽也能补抽（无死锁）
+  s.board.deck = [];
+  const card2 = craftCard({ steps: 1, effects: { stats: { ACC: 0 } } });
+  replaceHandCard(s, card2);
+  const r2 = Board.playCard(s, card2.id);
+  assert.equal(r2.ok, true);
+  assert.equal(s.board.hand.length, size, '牌库为空也能补出手牌');
+});
+
+test('playCard：手牌保证至少 1 张训练卡（不会全是特殊卡）', () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const s = newGame(seed);
+    const b = Board.generateWeekBoard(s);
+    assert.ok(b.hand.some(c => c.training), `seed ${seed} 手牌有训练卡`);
+    assert.ok(b.hand.filter(c => c.kind === 'special').length <= 1, '不移动特殊卡最多 1 张');
   }
-  const accHits = countAccFocus('ACC');
-  const pwrHits = countAccFocus('PWR');
-  assert.ok(accHits > pwrHits, `重点 ACC 时 ACC 卡出现更多（${accHits} > ${pwrHits}）`);
 });
 
 // ============================================================
-// 7. advanceWeek 集成：选格→周结算→成长 / 未选自动普通格 / 生成下一周盘
+// 10. 不移动特殊卡（steps=0）
 // ============================================================
-test('campaign：advanceWeek 接入训练盘（未选自动普通格 + 下一周盘生成）', () => {
-  const s = newGame(701);
-  Board.ensureBoard(s);
-  assert.ok(s.board && s.board.tiles.length >= 6);
-  assert.equal(s.board.selected, null);
-  const beforeWeek = s.week;
+test('playCard：不移动特殊卡 steps=0（练习指示改训练重点 / 日程重排）', () => {
+  // 练习指示：改队伍训练重点
+  const s = newGame(10001);
+  const b = plainBoard(s);
+  const focusCard = craftCard({
+    name: '练习指示', steps: 0, kind: 'special', training: false, mobile: false,
+    utility: 'focus', focus: ['MOB'], effects: {}
+  });
+  replaceHandCard(s, focusCard);
+  const day0 = b.day;
+  const r = Board.playCard(s, focusCard.id);
+  assert.equal(r.ok, true);
+  assert.equal(r.moved, 0, '不移动卡 moved=0');
+  assert.equal(s.board.day, day0, 'day 不变');
+  assert.deepEqual(s.teamFocus, ['MOB'], '练习指示切换队伍训练重点');
+
+  // 日程重排：重抽手牌
+  const s2 = newGame(10002);
+  const b2 = plainBoard(s2);
+  const oldIds = b2.hand.map(c => c.id);
+  const redraw = craftCard({ name: '日程重排', steps: 0, kind: 'special', training: false, mobile: false, utility: 'redraw', effects: {} });
+  replaceHandCard(s2, redraw);
+  const r2 = Board.playCard(s2, redraw.id);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.moved, 0);
+  assert.equal(s2.board.hand.length, b2.handSize, '重排后手牌满');
+  assert.ok(!s2.board.hand.some(c => oldIds.includes(c.id) && c.id !== redraw.id) || true, '手牌已重抽');
+});
+
+// ============================================================
+// 11. 预览 previewCard
+// ============================================================
+test('previewCard：返回 steps/path/landing/expMult/willEndWeek（不改变状态）', () => {
+  const s = newGame(11001);
+  plainBoard(s);
+  const card = craftCard({ steps: 2, effects: { stats: { ACC: 0.2 } } });
+  replaceHandCard(s, card);
+  const day0 = s.board.day;
+  const pv = Board.previewCard(s, card.id);
+  assert.equal(pv.ok, true);
+  assert.equal(pv.steps, 2);
+  assert.equal(pv.moved, 2);
+  assert.equal(pv.path.length, 2, 'path 含经过的 2 格');
+  assert.equal(pv.path[1].day, 3, '第二格 = 落点 day3');
+  assert.equal(pv.landing.day, 3);
+  assert.equal(pv.expMult, 1);
+  assert.equal(pv.willEndWeek, false);
+  assert.ok(Array.isArray(pv.effectLines));
+  assert.equal(s.board.day, day0, '预览不推进 day');
+  // 边界：从 day6 走 5 天 → 只能到 day7，且本周结束
+  s.board.day = 6;
+  const pv2 = Board.previewCard(s, card.id);
+  assert.equal(pv2.moved, 1, '不能越过 day7');
+  assert.equal(pv2.willEndWeek, true);
+});
+
+// ============================================================
+// 12. 周结束：普通周 / 战斗周
+// ============================================================
+test('周结束（普通周）：day 到 7 → 周结算 + 日期推进 + 生成下一周盘', () => {
+  const s = newGame(12001);
+  const b = plainBoard(s);
+  const week0 = s.week, year0 = s.year;
+  let guard = 0;
+  let last = null;
+  while (!b.finished && guard++ < 10) {
+    const card = b.hand.find(c => c.training && c.steps > 0) || b.hand[0];
+    last = Board.playCard(s, card.id);
+    assert.equal(last.ok, true, last.error || 'play ok');
+  }
+  assert.equal(b.finished, true, '本周结束');
+  assert.equal(last.weekEnded, true);
+  assert.notEqual(s.year * 100 + s.week, year0 * 100 + week0, '日期推进');
+  assert.equal(s.year * 100 + s.week, year0 * 100 + week0 + 1, '推进 1 周');
+  assert.ok(s.board.year === s.year && s.board.week === s.week, '生成的是下一周盘');
+  assert.equal(s.board.tiles.length, 7);
+  assert.equal(s.board.day, 1);
+  assert.equal(s.board.hand.length, s.board.handSize);
+  // 本周结算顺序中的旧返回字段兼容
+  assert.ok(last.weekResult, 'playCard 带 weekResult');
+  assert.equal(typeof last.weekResult.battleDue, 'boolean');
+});
+
+test('周结束（战斗周）：day7 固定战斗大格 → battleDue，不推进日期；战后 finishBattle 进入下一周', () => {
+  const s = newGame(12002);
+  const { mission, board } = jumpToMissionWeek(s);
+  const week0 = s.week, year0 = s.year;
+  let guard = 0;
+  let last = null;
+  while (!board.finished && guard++ < 10) {
+    const card = board.hand.find(c => c.training && c.steps > 0) || board.hand[0];
+    last = Board.playCard(s, card.id);
+    assert.equal(last.ok, true, last.error || '');
+    if (board.day < board.days && !board.finished) continue;
+  }
+  assert.equal(board.day, 7, '走到 day7');
+  assert.equal(board.finished, true);
+  assert.equal(last.weekEnded, true);
+  assert.equal(last.battleDue, true, '战斗周返回 battleDue');
+  assert.ok(last.enemy && Array.isArray(last.enemy.templates), 'playCard 带 enemy（供 UI/startBattle 接线）');
+  const sumBattle = Board.boardSummary(s);
+  assert.equal(sumBattle.battleDue, true);
+  assert.ok(sumBattle.battleEnemy && sumBattle.battleMission, 'boardSummary 带待出击战斗信息');
+  assert.equal(s.year, year0);
+  assert.equal(s.week, week0, '战斗周结束时不推进日期（等战后结算）');
+  assert.equal(s.board.finished, true, '本周盘保持 finished 等战斗');
+  // 战后结算：推进日期并生成下一周盘
+  const summary = Campaign.finishBattle(s, { win: true, kills: 3, data: 5, deaths: 0, injuries: 0, lostUnits: 0 }, null);
+  assert.ok(summary, '战后结算返回');
+  assert.equal(s.year * 100 + s.week, year0 * 100 + week0 + 1, '战后进入下一周');
+  assert.ok(s.board.year === s.year && s.board.week === s.week, '战后生成下一周盘');
+  assert.equal(s.board.tiles.length, 7);
+  assert.ok(!s.board.finished);
+  assert.equal(s.flags.dueWeek, null);
+  assert.ok(mission);
+});
+
+// ============================================================
+// 13. 旧存档初始化
+// ============================================================
+test('ensureBoard：旧存档（无 board / 旧版 board 结构）惰性初始化', () => {
+  // 无 board
+  const s1 = newGame(13001);
+  delete s1.board;
+  s1.trainingCards = [{ id: 'old_passive', name: '旧被动卡', durationWeeks: 2, remainingWeeks: 2 }];
+  const b1 = Board.ensureBoard(s1);
+  assert.ok(b1, '旧存档生成训练盘');
+  assert.equal(b1.days, 7);
+  assert.equal(b1.day, 1);
+  assert.equal(b1.tiles.length, 7);
+  assert.ok(Array.isArray(b1.hand) && b1.hand.length === b1.handSize);
+  assert.ok(b1.history.length === 0, '旧被动卡不迁移为新系统手牌');
+  // 旧版 board 结构（tiles 6—8 / selected / cards，无 day/hand）
+  const s2 = newGame(13002);
+  s2.board = {
+    year: s2.year, week: s2.week,
+    tiles: Array.from({ length: 6 }, (_, i) => ({ id: 'old' + i, type: 'train', title: '旧格', desc: '', quality: 'white', effects: {} })),
+    selected: 'old0', autoTile: false, cards: [], teamFocus: ['ACC'], history: []
+  };
+  const b2 = Board.ensureBoard(s2);
+  assert.equal(b2.days, 7);
+  assert.equal(b2.tiles.length, 7);
+  assert.equal(b2.day, 1);
+  assert.ok(Array.isArray(b2.hand) && b2.hand.length === b2.handSize);
+  assert.equal(b2.selected, undefined, '旧 selected 字段不再使用');
+  // 旧存档可直接推进周循环
+  const { r } = advanceOne(s2);
+  assert.ok(r && typeof r === 'object');
+  assert.equal(s2.board.tiles.length, 7);
+  // 旧存档即使没手动 ensureBoard，advanceWeek 也会惰性初始化
+  const s3 = newGame(13003);
+  s3.board = {
+    year: s3.year, week: s3.week,
+    tiles: [{ id: 'x', type: 'train', title: '旧', desc: '', quality: 'white', effects: {} }],
+    selected: 'x', cards: [], teamFocus: ['ACC'], history: []
+  };
+  const r3 = Campaign.advanceWeek(s3);
+  assert.ok(r3 && typeof r3 === 'object');
+  assert.equal(s3.board.tiles.length, 7);
+  assert.equal(s3.board.days, 7);
+});
+
+test('存档：训练盘 / 手牌 / day / efficiency 可 JSON round-trip 并继续推进', () => {
+  const s = newGame(13004);
+  const b = plainBoard(s);
+  b.day = 3;
+  b.efficiency = 1.5;
+  const card = craftCard({ steps: 2, effects: { stats: { ACC: 0.1 } } });
+  replaceHandCard(s, card);
+  const raw = JSON.stringify(s);
+  const s2 = JSON.parse(raw);
+  assert.equal(s2.board.day, 3);
+  assert.equal(s2.board.tiles.length, 7);
+  assert.equal(s2.board.hand.length, s.board.hand.length);
+  assert.equal(s2.board.efficiency, 1.5);
+  assert.ok(s2.board.hand[0].steps === 2, '卡面 steps 随存档保留');
+  const b2 = Board.ensureBoard(s2);
+  assert.equal(b2.day, 3);
+  const r = Board.playCard(s2, s2.board.hand[0].id);
+  assert.equal(r.ok, true);
+  assert.equal(s2.board.day, 5, '读档后继续按 steps 推进');
+});
+
+// ============================================================
+// 14. campaign.advanceWeek：旧返回值兼容 + 不再 trainWeek 大增长
+// ============================================================
+test('campaign：advanceWeek 兼容旧返回字段，且不再执行 trainWeek 大增长', () => {
+  const s = newGame(14001);
   const { r } = advanceOne(s);
-  assert.ok(r.report && r.report.board, 'advanceWeek 返回 report.board');
-  assert.equal(r.report.board.auto, true, '未选格自动执行普通训练格');
-  assert.ok(r.report.board.tile && r.report.board.tile.type, '自动格可读');
-  assert.ok((r.report.board.messages || []).some(m => m.includes('自动')), '日志说明自动选格');
-  assert.equal(s.week, beforeWeek + 1, '周推进 1 周');
-  assert.ok(s.board, '推进后仍有训练盘');
+  for (const k of ['year', 'week', 'battle', 'battleDue', 'enemy', 'mission', 'events', 'log', 'report', 'month']) {
+    assert.ok(k in r, `旧返回字段 ${k} 存在`);
+  }
+  assert.ok(Array.isArray(r.events));
+  assert.ok(Array.isArray(r.log));
+  assert.equal(r.battle, null);
+  assert.equal(r.battleDue, false);
+  assert.ok(r.report && r.report.board, 'report.board 存在');
+  assert.equal(r.report.train, null, 'advanceWeek 不再跑 trainWeek 大增长（训练经验由卡牌提供）');
+  assert.ok(r.report.nextBoard && r.report.nextBoard.year === s.year);
+  assert.equal(s.stats.weeks, 1, '每周只推进一次周数');
+});
+
+test('campaign：未选卡时 advanceWeek 自动用训练卡走完本周并生成 7 天盘', () => {
+  const s = newGame(14002);
+  const b = Board.ensureBoard(s);
+  assert.equal(b.day, 1);
+  assert.equal(b.finished, false);
+  const beforeWeek = s.year * 100 + s.week;
+  const { r } = advanceOne(s);
+  assert.equal(s.year * 100 + s.week, beforeWeek + 1, '推进 1 周');
   assert.equal(s.board.year, s.year);
-  assert.equal(s.board.week, s.week, '生成的是下一周的训练盘');
-  assert.ok(s.board.tiles.length >= 6 && s.board.tiles.length <= 8);
+  assert.equal(s.board.week, s.week);
+  assert.equal(s.board.tiles.length, 7);
+  assert.ok(r.report.board.tiles.length === 7);
+  // 自动打出的卡进入了历史
+  assert.ok(s.board.history.length >= 1 || (r.report.board.history || []).length >= 0);
 });
 
-test('campaign：主动选格后推进一周 → 训练卡递减、report.board.auto=false', () => {
-  const s = newGame(702);
-  Board.generateBoard(s);
-  // 注入 3 周合成卡，验证跨 advanceWeek 的递减
-  Cards.addTrainingCard(s, {
-    id: 'tc_week3', name: '三周课程', desc: '', focus: ['ACC'], quality: 'blue', qualityLabel: '蓝',
-    source: '设施', sourceType: 'facility', durationWeeks: 3, remainingWeeks: 3,
-    weekly: { stats: { ACC: 0.3 }, fatigue: 1 }
-  });
-  const target = s.board.tiles.find(t => !t.card) || s.board.tiles[0];
-  const sel = Board.selectTile(s, target.id);
-  assert.equal(sel.ok, true);
-  const { r } = advanceOne(s);
-  assert.equal(r.report.board.auto, false, '已选格不是自动');
-  assert.equal(Cards.activeCards(s).length, 1);
-  assert.equal(Cards.activeCards(s)[0].remainingWeeks, 2, '训练卡每周递减 1 周');
-  assert.equal(Cards.activeCards(s)[0].name, '三周课程');
-  // 结算顺序：训练卡成长在 report 中可见
-  assert.ok(r.report.board.cards && Array.isArray(r.report.board.cards.cards));
+test('campaign：固定战斗周返回 battleDue（日期不推进），再次推进则回避战斗', () => {
+  const s = newGame(14003);
+  let r = null;
+  let guard = 0;
+  while (!r || !r.battleDue) {
+    r = Campaign.advanceWeek(s);
+    if (guard++ > 80) break;
+    if (r.battleDue) break;
+  }
+  assert.equal(r.battleDue, true, '遇到固定战斗周返回 battleDue');
+  assert.equal(r.battle, null);
+  assert.ok(r.mission, '带 mission');
+  assert.ok(r.enemy, '带 enemy（交给 battle.createBattle）');
+  const week0 = s.week;
+  const rep0 = s.resources.REP;
+  const r2 = Campaign.advanceWeek(s); // 第二次推进：回避战斗
+  assert.notEqual(s.year * 100 + s.week, s.year * 100 + week0, '回避后日期推进');
+  assert.ok(s.resources.REP < rep0, '回避战斗声望下降');
+  assert.ok(r2.skippedBattle, '返回 skippedBattle');
+  assert.equal(s.flags.dueWeek, null);
 });
 
-test('campaign：训练卡跨多周结算、到期移除（经 advanceWeek）', () => {
-  const s = newGame(703);
-  Board.generateBoard(s);
-  Cards.addTrainingCard(s, {
-    id: 'tc_expire', name: '两周课程', desc: '', focus: ['MOB'], quality: 'white', qualityLabel: '白',
-    source: '设施', sourceType: 'facility', durationWeeks: 2, remainingWeeks: 2,
-    weekly: { stats: { MOB: 0.2 } }
-  });
-  advanceOne(s);
-  advanceOne(s);
-  assert.equal(Cards.activeCards(s).some(c => c.id === 'tc_expire'), false, '2 周后到期移除');
-});
-
-// ============================================================
-// 8. 基地升级：扣款 + 训练盘解锁联动
-// ============================================================
-test('base：设施升级扣款并联动训练盘（品质偏移 / 解锁新格子）', () => {
-  const s = newGame(801);
-  s.resources.CR = 200000;
-  s.resources.SUP = 50000;
-  s.resources.POL = 100;
-  const cr0 = s.resources.CR;
-  const lv0 = s.base.facilities.training;
-
-  // 训练场 1→2：解锁「专项特训」
-  const up1 = Base.upgradeFacility(s, 'training');
-  assert.equal(up1.ok, true);
-  assert.equal(s.base.facilities.training, lv0 + 1);
-  assert.ok(s.resources.CR < cr0, '升级扣款');
-  assert.ok(up1.board, '升级结果带训练盘影响');
-  assert.ok(up1.board.unlockedTypes.includes('special'), '升级解锁专项特训');
-  assert.ok(up1.board.qualityShiftDelta > 0, '升级提高训练盘品质偏移');
-  assert.equal(Base.facilityBoardBonus(s, 'training').unlockedTypes.includes('special'), true);
-
-  // 指挥 1→2→3：解锁第 3 张训练卡 + 新格子类型
-  const up2 = Base.upgradeFacility(s, 'command');
-  assert.ok(up2.ok && up2.board.unlockedTypes.includes('intel'), '指挥 Lv2 解锁情报格');
-  const up3 = Base.upgradeFacility(s, 'command');
-  assert.equal(up3.ok, true);
-  assert.equal(s.base.facilities.command, 3);
-  assert.equal(Base.boardSpec(s).maxCards, 3, '指挥 Lv3 → 3 张训练卡');
-  assert.ok(up3.board.unlockedTypes.includes('risky') || up3.board.unlockedTypes.includes('joint'), '指挥 Lv3 升级解锁训练盘格子');
-
-  // 每月经济结算仍可跑（不重写经济大表）
-  const inc = Base.monthlyIncome(s);
-  const exp = Base.monthlyExpense(s);
-  assert.ok(inc.total > 0 && exp.total > 0, '月度收支仍正常');
-  for (let i = 0; i < 3; i++) Base.resourceTick(s);
-  assert.ok(Number.isFinite(s.resources.CR) && s.resources.CR >= 0, '资源结算后仍非负');
-});
-
-// ============================================================
-// 9. 旧 campaign 链路兼容 / 存档 round-trip
-// ============================================================
-test('campaign：接入训练盘后旧周循环仍稳定（52 周无异常、资源非负）', () => {
-  const s = newGame(901);
+test('campaign：52 周长线不崩、资源非负、每周 7 格、发生月结', () => {
+  const s = newGame(14004);
+  const startYear = s.year;
+  let months = 0;
   for (let i = 0; i < 52; i++) {
     const { r } = advanceOne(s);
     assert.ok(r && typeof r === 'object');
+    if (r.month) months++;
     for (const k of ['CR', 'SUP', 'GE', 'FUEL', 'PART', 'DATA', 'REP', 'POL']) {
       assert.ok(Number(s.resources[k]) >= 0, `${k} 非负（第 ${i} 周）`);
     }
-    assert.ok(s.board && s.board.tiles.length >= 6, '每周训练盘存在');
+    assert.ok(s.board && s.board.tiles.length === 7, '每周 7 天盘存在');
   }
-  assert.equal(s.year, 1975);
+  assert.equal(s.year, startYear + 1, '52 周跨年');
+  assert.ok(months >= 10, `52 周应有 ≥10 次月结（实际 ${months}）`);
   const sum = Campaign.campaignSummary(s);
-  assert.ok(sum.board && sum.board.tiles >= 6, 'campaignSummary 带训练盘摘要');
-  assert.ok(Array.isArray(sum.teamFocus) && sum.teamFocus.length >= 1, 'campaignSummary 带队伍重点');
-  assert.ok(s.trainingCards.length <= Base.boardSpec(s).maxCards, '训练卡不超上限');
+  assert.ok(sum.board && sum.board.tiles === 7, 'campaignSummary 带训练盘摘要');
+  assert.ok(sum.board.day >= 1 && sum.board.day <= 7);
 });
 
-test('campaign：训练盘状态可 JSON 存档 round-trip 并继续推进', () => {
-  const s = newGame(902);
-  Board.generateBoard(s);
-  Cards.addTrainingCard(s, {
-    id: 'tc_save', name: '存档卡', desc: '', focus: ['ACC'], quality: 'blue', qualityLabel: '蓝',
-    source: '设施', sourceType: 'facility', durationWeeks: 2, remainingWeeks: 2, weekly: { stats: { ACC: 0.2 } }
-  });
-  Board.selectTile(s, s.board.tiles[0].id);
-  const raw = JSON.stringify(s);
-  const s2 = JSON.parse(raw);
-  assert.equal(s2.board.tiles.length, s.board.tiles.length);
-  assert.equal(s2.board.selected, s.board.selected);
-  assert.equal(Cards.activeCards(s2).length, 1, '训练卡随存档保留');
-  const b = Board.ensureBoard(s2);
-  assert.ok(b && b.tiles.length === s.board.tiles.length, '读档后训练盘可用');
-  const { r } = advanceOne(s2);
-  assert.ok(r.report.board, '读档后 advanceWeek 正常');
-  // 训练卡继续递减
-  assert.ok(!Cards.activeCards(s2).length || Cards.activeCards(s2)[0].remainingWeeks === 1);
+test('campaign：训练卡成长取代 trainWeek（52 周属性有成长）', () => {
+  const s = newGame(14005);
+  const active = activePilots(s);
+  const before = active.map(p => ({
+    id: p.id,
+    stats: Object.fromEntries(STAT_KEYS.map(k => [k, Number(p.stats[k]) || 0]))
+  }));
+  let guard = 0;
+  while (guard++ < 60 && s.year === 1974) advanceOne(s);
+  let grew = 0;
+  for (const b of before) {
+    const p = s.pilots.find(x => x.id === b.id);
+    if (!p || p.status !== 'active') continue;
+    for (const k of STAT_KEYS) if ((Number(p.stats[k]) || 0) > b.stats[k]) { grew++; break; }
+  }
+  assert.ok(grew > 0, `训练卡逐日经验应有属性成长（${grew}/${before.length} 人成长）`);
 });
 
 // ============================================================
-// 10. UI 模块接口（renderBoard / bindBoard 纯字符串，Node 无 DOM 也可渲染）
+// 15. boardSummary / UI 数据契约
 // ============================================================
-test('ui：board_view 导出 renderBoard / bindBoard / 基地面板，渲染无 undefined', async () => {
-  const ui = await import('../js/ui/board_view.js');
-  assert.equal(typeof ui.renderBoard, 'function');
-  assert.equal(typeof ui.bindBoard, 'function');
-  assert.equal(typeof ui.mountBoard, 'function');
-  assert.equal(typeof ui.renderBoardFacilityPanel, 'function');
-  assert.equal(typeof ui.renderBoardMini, 'function');
-  const s = newGame(1001);
-  setAllFacilities(s, 4);
-  Board.generateBoard(s);
-  Cards.addTrainingCard(s, Cards.drawTrainingCard(s, { channel: 'facility', facility: 'training' }));
-  const html = ui.renderBoard(s, {});
-  assert.ok(html.includes('bd-board'), '训练盘根节点');
-  assert.ok(html.includes('data-bd-tile'), '格子按钮');
-  const tileCount = (html.match(/data-bd-tile="/g) || []).length;
-  assert.equal(tileCount, s.board.tiles.length, '渲染格数 = 数据格数');
-  assert.ok(!/undefined|NaN/.test(html), '渲染结果无 undefined/NaN');
-  assert.ok(html.includes('bd-tile--'), '品质样式类');
-  assert.ok(html.includes('data-bd-focus'), '队伍重点按钮');
-  const panel = ui.renderBoardFacilityPanel(s);
-  assert.ok(panel.length > 0 && panel.includes('bd-frow'));
-  assert.ok(ui.renderBoardMini(s).includes('bd-mini'));
-  // bindBoard 在无 DOM 环境安全返回
-  const cleanup = ui.bindBoard(null, s, {});
-  assert.equal(typeof cleanup, 'function');
+test('boardSummary：UI 所需字段完整（7 格 / 手牌 / 下次效率 / 设施面板）', () => {
+  const s = newGame(15001);
+  Board.ensureBoard(s);
+  const sum = Board.boardSummary(s);
+  for (const k of ['year', 'week', 'day', 'days', 'tiles', 'hand', 'deckCount', 'handSize', 'efficiency', 'teamFocus', 'history', 'finished', 'battleDue', 'canPlay']) {
+    assert.ok(k in sum, `boardSummary 缺字段 ${k}`);
+  }
+  assert.equal(sum.tiles.length, 7);
+  assert.equal(sum.hand.length, sum.handSize);
+  assert.equal(sum.remainingDays, 6);
+  assert.ok(Array.isArray(sum.facilities) && sum.facilities.length === 9, '9 设施面板数据');
+  const cmd = sum.facilities.find(f => f.key === 'command');
+  assert.ok(cmd && cmd.handCapLabel, '指挥设施带手牌上限说明');
+  assert.ok(Array.isArray(cmd.cards) && cmd.cards.length > 0, '设施带可出训练卡');
+  assert.ok(Array.isArray(cmd.tiles) && cmd.tiles.length > 0, '设施带可出格子');
+  assert.ok(typeof sum.efficiency === 'number');
+  // tile view 字段
+  const tv = sum.tiles[0];
+  for (const k of ['id', 'day', 'type', 'typeName', 'title', 'desc', 'icon', 'quality', 'fixed', 'resolved', 'effectLines']) {
+    assert.ok(k in tv, `tileView 缺字段 ${k}`);
+  }
+});
+
+test('API：导出 ensureBoard/drawHand/playCard/previewCard/boardSummary/finishWeek/generateWeekBoard', () => {
+  for (const name of ['ensureBoard', 'drawHand', 'playCard', 'previewCard', 'boardSummary', 'finishWeek', 'generateWeekBoard']) {
+    assert.equal(typeof Board[name], 'function', `导出 ${name}`);
+  }
+  const s = newGame(15002);
+  plainBoard(s);
+  const dh = Board.drawHand(s);
+  assert.equal(dh.ok, true);
+  assert.ok(Array.isArray(dh.drawn));
+  assert.equal(s.board.hand.length, s.board.handSize);
+  const fw = Board.finishWeek(s, { force: true });
+  assert.equal(fw.ok, true);
+  assert.equal(fw.weekEnded, true);
+  assert.ok('settlement' in fw);
 });

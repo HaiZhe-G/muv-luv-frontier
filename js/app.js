@@ -1,4 +1,4 @@
-// 应用入口：状态、路由、动作、事件/战斗集成
+﻿// 应用入口：状态、路由、动作、事件/战斗集成
 import * as State from './core/state.js';
 import * as U from './core/util.js';
 import { DATA } from './data/index.js';
@@ -114,6 +114,7 @@ const actions = {
   // v3：周训练盘（board.js）
   selectBoardTile,
   setBoardTeamFocus,
+  handleBoardPlayResult,
 
   advanceWeek,
   advanceToEvent,
@@ -198,6 +199,16 @@ function selectBoardTile(tileId) {
   State.saveGame(s);
 }
 // 队伍训练重点：1—3 项，影响训练盘卡池/品质
+function handleBoardPlayResult(result) {
+  const s = app.state;
+  if (!result) return;
+  const events = (result.weekResult && Array.isArray(result.weekResult.events)) ? result.weekResult.events : [];
+  if (events.length) app.eventQueue.push(...events);
+  try { State.saveGame(s); } catch (e) { /* ignore */ }
+  render();
+  if (app.eventQueue.length) setTimeout(() => { const ev = app.eventQueue.shift(); showEvent(ev); }, 180);
+}
+
 function setBoardTeamFocus(list) {
   const s = app.state;
   if (!Board || typeof Board.setTeamFocus !== 'function') { toast('训练盘模块未就绪', 'error'); return; }
@@ -614,6 +625,7 @@ boot().catch(e => {
   const screen = document.getElementById('screen');
   if (screen) screen.innerHTML = `<div class="panel"><h3 class="panel-title">启动失败</h3><pre style="white-space:pre-wrap" class="small">${esc(String(e && e.stack || e))}</pre></div>`;
 });
+
 
 
 
