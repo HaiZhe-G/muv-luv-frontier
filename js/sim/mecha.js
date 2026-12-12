@@ -1,27 +1,22 @@
 // 机体/单位与编成（纯逻辑，不碰 DOM）
 // 依据：讨论稿 09（机体底盘/槽位/武装）、12 §2.6（12 单位 = 9 席 + 3 预备）；
-// 单位 = 机师 + 机体，属性 = 机师 7 属性 + 机体 6 项加值（state.unitStats）。
+// 单位 = 机师 + 机体，属性 = 机师 7 属性 + 机体 6 项加值（state.unitStats）+ 装备加值（sim/loadout）。
 import { clamp, uid, SEATS, STAT_KEYS } from '../core/util.js';
 import { getPilot, getUnit, unitStats } from '../core/state.js';
 import { DATA } from '../data/index.js';
+import { canEquip, defaultLoadout, loadoutSummary, weaponStats } from './loadout.js';
 
 // 席位主属性（只用于编成/训练建议，无战斗修正）
 export const SEAT_PRIMARY = {
   P1: 'CMD', P2: 'CMD', P3: 'PWR', P4: 'ACC', P5: 'PWR',
   P6: 'MOB', P7: 'MOB', P8: 'SNS', P9: 'RNG'
 };
-const SLOT_COMPAT = {
-  BALLISTIC: ['BALLISTIC', 'SUPPORT'],
-  ENERGY: ['ENERGY', 'SUPPORT'],
-  MISSILE: ['MISSILE', 'SUPPORT'],
-  MELEE: ['MELEE'],
-  ARMOR: ['ARMOR'],
-  SUPPORT: ['SUPPORT', 'BALLISTIC', 'ENERGY', 'MISSILE'],
-  SPECIAL: ['SPECIAL']
-};
 
 function weaponList() { return DATA.weapons || []; }
 function mechaList() { return DATA.mecha || []; }
+export function chassisById(id) { return mechaList().find(m => m && m.id === id) || null; }
+export function isVariantChassis(m) { return !!(m && m.baseId); }
+export function variantsOf(baseId) { return mechaList().filter(m => m && m.baseId === baseId); }
 
 function freshId(state, prefix) {
   const used = new Set((state.units || []).map(u => u && u.id));
@@ -31,21 +26,16 @@ function freshId(state, prefix) {
   return id;
 }
 
-function matchWeapon(slot, weapon) {
-  if (!slot || !weapon) return false;
-  if (slot.size !== weapon.size) return false;
-  const allowed = SLOT_COMPAT[slot.type] || [slot.type];
-  return allowed.includes(weapon.type) || weapon.type === 'ANY';
-}
-
-// 创建一台单位（默认按槽位大小/类型装标配武装）。返回 unit；失败返回 null。
+// 创建一台单位（默认按槽位大小/类型装标配武装；支持基础机与变体）。返回 unit；失败返回 null。
 export function createUnit(state, chassisId, nation) {
-  const m = mechaList().find(x => x && x.id === chassisId);
+  const m = chassisById(chassisId);
   if (!m) return null;
   if (!Array.isArray(state.units)) state.units = [];
   const unit = {
     id: freshId(state, 'u'),
     chassisId: m.id,
+    baseId: m.baseId || null,
+    variantTag: m.variantTag || '标准',
     name: m.name || m.id,
     nation: nation || m.nation || 'UN',
     gen: Number(m.gen) || 1,
@@ -64,10 +54,10 @@ export function createUnit(state, chassisId, nation) {
     seat: null,
     repairWeeks: 0
   };
-  // 标配武装
-  for (const slot of unit.slots) {
-    const w = weaponList().find(x => matchWeapon(slot, x));
-    if (w) slot.weaponId = w.id;
+  // 标配武装：走 loadout 的国籍/槽位偏好，跳过自毁/战役层/试作等危险件
+  for (const row of defaultLoadout(m)) {
+    const slot = unit.slots.find(s => s.id === row.slotId);
+    if (slot && row.weaponId) slot.weaponId = row.weaponId;
   }
   state.units.push(unit);
   // 新机体先放预备
@@ -75,7 +65,7 @@ export function createUnit(state, chassisId, nation) {
   return unit;
 }
 
-// 换装：槽位大小/类型必须兼容
+// 换装：槽位大小必须相等；类型相等，或槽位/武装任一方为 ANY
 export function equipWeapon(state, unitId, slotId, weaponId) {
   const unit = getUnit(state, unitId);
   if (!unit) return { ok: false, reason: '找不到该机体' };
@@ -87,14 +77,31 @@ export function equipWeapon(state, unitId, slotId, weaponId) {
   }
   const w = weaponList().find(x => x && x.id === weaponId);
   if (!w) return { ok: false, reason: '找不到该武装' };
-  if (w.size !== slot.size) return { ok: false, reason: `槽位大小不符（需要 ${slot.size}，武装为 ${w.size}）` };
-  const allowed = SLOT_COMPAT[slot.type] || [slot.type];
-  if (!allowed.includes(w.type) && w.type !== 'ANY') {
-    return { ok: false, reason: `槽位类型不符（${slot.type} 不能装 ${w.type}）` };
-  }
+  const fit = canEquip(slot, w);
+  if (!fit.ok) return { ok: false, reason: fit.reason };
   slot.weaponId = w.id;
   return { ok: true, unitId, slotId, weaponId: w.id };
 }
+
+// 重新按国籍偏好装标配（保留玩家自定义前可用；改装工坊“一键标配”）
+export function resetLoadout(state, unitId) {
+  const unit = getUnit(state, unitId);
+  const m = unit ? chassisById(unit.chassisId) : null;
+  if (!unit || !m) return { ok: false, reason: '找不到该机体' };
+  const load = defaultLoadout(m);
+  for (const slot of unit.slots) {
+    const row = load.find(r => r.slotId === slot.id);
+    slot.weaponId = row ? row.weaponId : null;
+  }
+  return { ok: true, unitId, loadout: load };
+}
+
+// 单位装备摘要（UI/悬浮窗用）
+export function unitLoadout(unit) {
+  if (!unit) return null;
+  return { ...loadoutSummary(unit), weaponStats: weaponStats(unit) };
+}
+
 
 // 装配预备/席位：seat=null|'RESERVE' → 回预备；否则占用该席位（原占位者回预备）
 export function assignSeat(state, unitId, seat) {
@@ -380,26 +387,33 @@ export function unitPower(state, unit) {
 // 单位摘要（UI 只读）
 export function unitSummary(state, unit) {
   if (!unit) return null;
-  const chassis = mechaList().find(m => m && m.id === unit.chassisId) || null;
+  const chassis = chassisById(unit.chassisId);
+  const base = chassis && chassis.baseId ? chassisById(chassis.baseId) : null;
   const pilot = unit.pilotId ? getPilot(state, unit.pilotId) : null;
+  const loadout = loadoutSummary(unit);
   return {
     ...unit,
     chassis,
+    baseChassis: base,
     pilot,
     stats: unitStats(state, unit),
+    weaponStats: loadout.stats,
+    loadout,
     power: unitPower(state, unit),
     seatPrimary: unit.seat ? SEAT_PRIMARY[unit.seat] : null
   };
 }
 
-// 按国家/世代筛选可用机体底盘（机体页/采购用）
+// 按国家/世代/基础机筛选可用机体底盘（机体页/采购/科技树用）
 export function availableChassis(state, opts = {}) {
-  const { nation, gen, unlockedOnly = true } = opts;
+  const { nation, gen, unlockedOnly = true, includeVariants = true, baseId } = opts;
   const nodes = (state.tech && state.tech.nodes) || {};
   return mechaList().filter(m => {
     if (!m) return false;
     if (nation && m.nation !== nation) return false;
     if (gen && Number(m.gen) !== Number(gen)) return false;
+    if (baseId && (m.baseId || m.id) !== baseId) return false;
+    if (!includeVariants && m.baseId) return false;
     if (unlockedOnly) {
       const node = nodes[m.id];
       const isUnlocked = node ? node.unlocked : Number(m.year) <= Number(state.year);
@@ -408,3 +422,14 @@ export function availableChassis(state, opts = {}) {
     return true;
   });
 }
+
+// 变体解锁（科技树折叠卡用）：节点已解锁且到达变体服役年
+export function variantUnlocked(state, variantOrId) {
+  const v = typeof variantOrId === 'string' ? chassisById(variantOrId) : variantOrId;
+  if (!v) return false;
+  const nodes = (state && state.tech && state.tech.nodes) || {};
+  const node = nodes[v.id];
+  if (node && node.unlocked) return true;
+  return Number(v.year) <= Number((state && state.year) || 1974);
+}
+

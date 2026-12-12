@@ -311,7 +311,7 @@ test('对比与成功率：A1/D1/A2/D2 与 clamp 公式一致，且成功率在 
   const def = BATTLE_CONST.CHANCE_BASE + BATTLE_CONST.CHANCE_SLOPE * (c.D2 - c.A2);
   assert.ok(Math.abs(c.atkChance - clamp(atk, BATTLE_CONST.CHANCE_MIN, BATTLE_CONST.CHANCE_MAX)) < 1e-9);
   assert.ok(Math.abs(c.defChance - clamp(def, BATTLE_CONST.CHANCE_MIN, BATTLE_CONST.CHANCE_MAX)) < 1e-9);
-  assert.ok(BATTLE_CONST.CHANCE_SLOPE >= 0.010 && BATTLE_CONST.CHANCE_SLOPE <= 0.012, 'CHANCE_SLOPE 目标 0.010—0.012');
+  assert.ok(BATTLE_CONST.CHANCE_SLOPE >= 0.014 && BATTLE_CONST.CHANCE_SLOPE <= 0.018, 'CHANCE_SLOPE 目标 0.014—0.018（v3 概率放大）');
   assert.ok(BATTLE_CONST.CHANCE_MIN >= 0.10 && BATTLE_CONST.CHANCE_MAX <= 0.95);
 });
 
@@ -418,10 +418,12 @@ test('1974 真实 makeEnemy 链路：200 场胜率 40—60%、回合 5—8、5�
 }, { timeout: 240000 });
 
 test('跨年份曲线（真实 makeEnemy 链路）：1974/1985/2001 各 100 场，无断崖', () => {
+  // v3 成长变慢（第一年 +2—3 点）：年代对应训练改为「到该年为至的累计周数」，
+  // 否则 20 周只是新兵，不再代表“该年代常规部队”。
   const plan = [
     { year: 1974, weeks: 0, chassis: 'F-4', label: '1974 新编成 F-4' },
-    { year: 1985, weeks: 20, chassis: 'F-4', label: '1985 常规 F-4/20w' },
-    { year: 2001, weeks: 20, chassis: 'Type-94', label: '2001 常规 Type-94/20w' },
+    { year: 1985, weeks: 11 * 52, chassis: 'F-4', label: '1985 常规 F-4/11年' },
+    { year: 2001, weeks: 27 * 52, chassis: 'Type-94', label: '2001 常规 Type-94/27年' },
   ];
   const seeds = [2024, 777, 12345];
   const out = [];
@@ -466,8 +468,8 @@ test('跨年份曲线（真实 makeEnemy 链路）：1974/1985/2001 各 100 场�
 test('等级曲线 C/B/A/S（真实 makeEnemy）：C>B>A>S 单调、不出现 A/S 断崖', () => {
   const eras = [
     { year: 1974, weeks: 0, chassis: 'F-4', label: '1974 新编成' },
-    { year: 1995, weeks: 20, chassis: 'Type-89', label: '1995 常规' },
-    { year: 2001, weeks: 20, chassis: 'Type-94', label: '2001 常规' },
+    { year: 1995, weeks: 21 * 52, chassis: 'Type-89', label: '1995 常规' },
+    { year: 2001, weeks: 27 * 52, chassis: 'Type-94', label: '2001 常规' },
   ];
   const seeds = [2024, 777, 12345];
   const matrix = [];

@@ -1,16 +1,16 @@
 // 周训练与休整（纯逻辑，不碰 DOM）
-// 数值依据：讨论稿 11 §3.2（训练收益公式）、§3.3/§3.4（软上限/年龄）、07 §3.1/§3.2；
-// 统一 XP：1 属性点 = 5 XP，1 档 N = 25 XP。
+// 数值依据：docs/SYSTEMS_V3.md §1.2（成长变慢：第一年训练总量 +2—3 点）、讨论稿 11 §3.2/§3.3；
+// 统一 XP：1 属性点 = XP_PER_POINT XP。
 import { clamp, rng, N_MAX, STAT_KEYS } from '../core/util.js';
-// 软上限（本次实现的收敛值：主倾向 18 / 副倾向 17 / 其余 16）。
-// 突破软上限的唯一通道是实战经验（campaign.finishBattle 走独立通道），训练不会越限。
-export const SOFT_CAP = Object.freeze({ primary: 18, secondary: 17, other: 16 });
+// 软上限（v3，raw 值）：主倾向 12 / 副倾向 11 / 其余 10；机师 raw 0—14。
+// 训练不会越限；实战经验（campaign.finishBattle）只加极少量经验，不直接填属性。
+export const SOFT_CAP = Object.freeze({ primary: 12, secondary: 11, other: 10 });
 
-// 专项精训周基准 XP（11 §3.2 的 X0=4.0；自动训练按 80% 执行）
-export const X0_WEEK = 4.0;
-export const AUTO_TRAIN_FACTOR = 0.8;
-// 1 属性点 = 5 XP（11 §2.2）
-export const XP_PER_POINT = 5;
+// 专项精训周基准 XP（v3：X0 4.0→1.7；自动训练按 55% 执行）
+export const X0_WEEK = 1.7;
+export const AUTO_TRAIN_FACTOR = 0.55;
+// 1 属性点 = 9 XP（v3：5→9，成长速度约为旧版 15%）
+export const XP_PER_POINT = 9;
 
 // 席位 → 训练主属性（只作训练匹配加成，不产生战斗修正，02 §10.1 仅作建议）
 export const SEAT_PRIMARY = {

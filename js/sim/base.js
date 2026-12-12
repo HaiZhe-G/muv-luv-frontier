@@ -57,6 +57,7 @@ export function upgradeQuote(state, key) {
 }
 
 // 升级设施：检查资源/前置 → 扣款 → 升级 → 写日志
+// 返回值额外带 board：本次升级对周训练盘的影响（品质偏移 / 新解锁格子类型），供基地页展示。
 export function upgradeFacility(state, key) {
   const q = upgradeQuote(state, key);
   if (!q) return { ok: false, reason: '未知设施' };
@@ -70,11 +71,25 @@ export function upgradeFacility(state, key) {
   if ((Number(state.resources.CR) || 0) < q.cr) return { ok: false, reason: `资金不足（需 ${q.cr} kCR）` };
   if ((Number(state.resources.SUP) || 0) < q.sup) return { ok: false, reason: `物资不足（需 ${q.sup} 吨）` };
 
+  const beforeBoard = facilityBoardBonus(state, key);
   addRes(state, 'CR', -q.cr);
   addRes(state, 'SUP', -q.sup);
   state.base.facilities[key] = q.nextLevel;
+  const afterBoard = facilityBoardBonus(state, key);
+  const unlocked = afterBoard.unlockedTypes.filter(t => !beforeBoard.unlockedTypes.includes(t));
+  if (unlocked.length) {
+    log(state, `训练盘解锁新格子：${unlocked.map(t => tileTypeName(t)).join('、')}（${FACILITY_NAMES[key] || key} Lv${q.nextLevel}）。`, 'base');
+  }
   log(state, `基地设施「${FACILITY_NAMES[key] || key}」升级至 Lv${q.nextLevel}（花费 ${q.cr} kCR / ${q.sup} 吨）。`, 'base');
-  return { ok: true, key, level: q.nextLevel, cr: q.cr, sup: q.sup };
+  return {
+    ok: true, key, level: q.nextLevel, cr: q.cr, sup: q.sup,
+    board: {
+      qualityShiftDelta: Number((afterBoard.qualityShift - beforeBoard.qualityShift).toFixed(2)),
+      qualityShift: afterBoard.qualityShift,
+      unlockedTypes: unlocked,
+      spec: boardSpec(state)
+    }
+  };
 }
 
 // 月收入：B(y) × 战线拨款 × 声望系数 × 规模系数 × UN 系数 + 赞助
@@ -233,6 +248,144 @@ export function baseSummary(state) {
     facilities: Object.fromEntries(FACILITY_KEYS.map(k => [k, facilityLevel(state, k)])),
     upkeep: facilityUpkeep(state),
     income: monthlyIncome(state),
-    expense: monthlyExpense(state)
+    expense: monthlyExpense(state),
+    board: boardSpec(state)
+  };
+}
+
+// ============================================================
+// 周训练盘设施联动（base 侧只读数据：设施等级 → 训练盘格子池 / 品质 / 卡位）
+// 说明：设施升级花费与月度收支保持原样（12 唯一源），这里只加“训练盘影响”数据，
+// 由 js/sim/board.js 消费、由基地页/概况页展示。
+// ============================================================
+
+// 每项设施解锁哪些训练盘格子类型（type 与 board.js TILE_TYPES 的 id 对齐）
+export const FACILITY_BOARD_LINK = Object.freeze({
+  hangar: {
+    label: '机库',
+    unlocks: [
+      { type: 'hangar', name: '机库整备', minLevel: 1 },
+      { type: 'salvage', name: 'BETA 残骸回收', minLevel: 2 }
+    ]
+  },
+  repair: {
+    label: '维修厂',
+    unlocks: [{ type: 'refit', name: '改装工坊', minLevel: 1 }]
+  },
+  training: {
+    label: '训练场',
+    unlocks: [
+      { type: 'train', name: '普通训练', minLevel: 1 },
+      { type: 'special', name: '专项特训', minLevel: 2 },
+      { type: 'livefire', name: '实机演习', minLevel: 3 }
+    ]
+  },
+  simulator: {
+    label: '模拟器',
+    unlocks: [
+      { type: 'simulator', name: '模拟器特训', minLevel: 1 },
+      { type: 'tactics', name: '战术研习', minLevel: 2 }
+    ]
+  },
+  medical: {
+    label: '医疗',
+    unlocks: [{ type: 'medical', name: '医疗', minLevel: 1 }]
+  },
+  rnd: {
+    label: '研发',
+    unlocks: [
+      { type: 'research', name: '科研', minLevel: 1 },
+      { type: 'analysis', name: '数据分析', minLevel: 2 }
+    ]
+  },
+  barracks: {
+    label: '宿舍',
+    unlocks: [{ type: 'recovery', name: '恢复/疗养', minLevel: 1 }]
+  },
+  command: {
+    label: '指挥',
+    unlocks: [
+      { type: 'morale', name: '士气/宣传', minLevel: 1 },
+      { type: 'event', name: '事件', minLevel: 1 },
+      { type: 'intel', name: '情报', minLevel: 2 },
+      { type: 'diplomacy', name: '外交', minLevel: 2 },
+      { type: 'risky', name: '危险高收益', minLevel: 3 },
+      { type: 'joint', name: '联合演习', minLevel: 3 }
+    ]
+  },
+  supply: {
+    label: '补给库',
+    unlocks: [
+      { type: 'economy', name: '经济/拨款', minLevel: 1 },
+      { type: 'supply', name: '补给', minLevel: 1 }
+    ]
+  }
+});
+
+// 每级设施对品质权重的偏移（board/training_cards 的 qualityWeights 使用）
+export const BOARD_QUALITY_SHIFT_PER_LEVEL = 0.55;
+// 训练盘全局成长倍率（数值调参入口：卡/格子属性成长统一乘这个系数）
+export const BOARD_GROWTH_SCALE = 1.0;
+
+// 反查：训练盘格子类型 id → 中文名
+export function tileTypeName(typeId) {
+  for (const link of Object.values(FACILITY_BOARD_LINK)) {
+    const hit = link.unlocks.find(u => u.type === typeId);
+    if (hit) return hit.name;
+  }
+  return String(typeId || '');
+}
+
+// 单设施 → 训练盘加成（只读；基地页每张设施卡可直接展示）
+export function facilityBoardBonus(state, key) {
+  const link = FACILITY_BOARD_LINK[key];
+  const lv = facilityLevel(state, key);
+  if (!link) return { key, label: FACILITY_NAMES[key] || key, level: lv, qualityShift: 0, unlockedTypes: [], nextTypes: [] };
+  return {
+    key,
+    label: link.label,
+    level: lv,
+    qualityShift: Number((BOARD_QUALITY_SHIFT_PER_LEVEL * Math.max(0, lv - 1)).toFixed(2)),
+    unlockedTypes: link.unlocks.filter(u => u.minLevel <= lv).map(u => u.type),
+    unlockedNames: link.unlocks.filter(u => u.minLevel <= lv).map(u => u.name),
+    nextTypes: link.unlocks.filter(u => u.minLevel === lv + 1).map(u => u.type),
+    nextNames: link.unlocks.filter(u => u.minLevel === lv + 1).map(u => u.name)
+  };
+}
+
+// 全基地 → 训练盘加成汇总（基地页“本周训练盘加成/解锁”区块数据源）
+export function boardFacilityBonus(state) {
+  const facilities = {};
+  for (const key of FACILITY_KEYS) facilities[key] = facilityBoardBonus(state, key);
+  const unlockedTypes = [...new Set(Object.values(facilities).flatMap(f => f.unlockedTypes))];
+  const spec = boardSpec(state);
+  return {
+    facilities,
+    unlockedTypes,
+    unlockedNames: unlockedTypes.map(tileTypeName),
+    tileCount: spec.tileCount,
+    maxCards: spec.maxCards,
+    qualityShiftTraining: facilities.training ? facilities.training.qualityShift : 0,
+    notes: Object.values(facilities).map(f => ({
+      key: f.key,
+      label: f.label,
+      level: f.level,
+      text: f.unlockedNames.length
+        ? `解锁：${f.unlockedNames.join(' / ')}${f.nextNames.length ? `；Lv${f.level + 1} 解锁 ${f.nextNames.join(' / ')}` : ''}`
+        : '暂无训练盘格子'
+    }))
+  };
+}
+
+// 本周训练盘规模：格数 6—8（指挥 Lv3+ / 模拟器 Lv4+ 各 +1）、卡位 2—3（指挥 Lv3+ 解锁第 3 张）
+export function boardSpec(state) {
+  const cmd = facilityLevel(state, 'command');
+  const sim = facilityLevel(state, 'simulator');
+  return {
+    tileCount: clamp(6 + (cmd >= 3 ? 1 : 0) + (sim >= 4 ? 1 : 0), 6, 8),
+    maxCards: 2 + (cmd >= 3 ? 1 : 0),
+    focusCap: 3,
+    qualityShiftPerLevel: BOARD_QUALITY_SHIFT_PER_LEVEL,
+    growthScale: BOARD_GROWTH_SCALE
   };
 }

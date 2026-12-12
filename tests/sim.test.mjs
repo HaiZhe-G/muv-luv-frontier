@@ -123,7 +123,8 @@ test('training：训练有成长、经验增加、不越软上限', () => {
   const s = newGame(777);
   const active = s.pilots.filter(p => p.status === 'active');
   const before = active.map(p => ({ id: p.id, stats: { ...p.stats }, exp: p.exp || 0 }));
-  for (let i = 0; i < 8; i++) Training.trainWeek(s);
+  // v3 成长变慢（第一年 +2—3 点 ≈ 0.4 点/8 周），8 周通常还攒不满 1 点 XP；用 20 周观察成长
+  for (let i = 0; i < 20; i++) Training.trainWeek(s);
   const after = s.pilots.filter(p => p.status === 'active');
   let grew = 0;
   for (const b of before) {

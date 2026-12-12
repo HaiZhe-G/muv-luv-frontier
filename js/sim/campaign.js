@@ -7,6 +7,7 @@ import { DATA } from '../data/index.js';
 import { trainWeek } from './training.js';
 import { resourceTick, repairTick } from './base.js';
 import { techTick } from './tech.js';
+import { ensureBoard, generateBoard, tickBoard, boardSummary, boardSpec } from './board.js';
 import {
   createUnit, autoAssign, pilotFitForDuty, clearStaleAssignments, fillVacantSeats
 } from './mecha.js';
@@ -502,6 +503,14 @@ export function advanceWeek(state) {
     return out;
   }
 
+  // ---- 周训练盘（docs/SYSTEMS_V3.md §2.2）----
+  // 保证本周盘存在；周结算顺序：训练卡成长 → 疲劳/压力（格子/卡）；设施/经济/事件在下面继续。
+  // 若玩家本周未选格，自动执行普通训练格（tickBoard 内处理）。
+  ensureBoard(state);
+  const boardTick = tickBoard(state);
+  out.board = boardTick;
+  for (const msg of (boardTick && boardTick.messages) || []) out.log.push(msg);
+
   const mission = currentMission(state);
 
   // ---- 作战周：整周被战斗占用（07 §2.3.4） ----
@@ -523,7 +532,7 @@ export function advanceWeek(state) {
       state.flags.activeMission = mission;
       out.log.push(`接到 ${mission.grade} 级作战命令：${mission.name}（${dateStr(state)}）。`);
       log(state, `${dateStr(state)} ${mission.grade} 级作战：${mission.name}。`, 'battle');
-      out.report = { repair, tech };
+      out.report = { repair, tech, board: boardTick };
       return out;
     }
     // 回避战斗
@@ -549,13 +558,22 @@ export function advanceWeek(state) {
   for (const e of out.events) out.log.push(`事件：${e.title || e.id}`);
 
   // 日期推进
+  const prevYear = state.year, prevWeek = state.week;
   stepDate(state);
 
   const gains = train.gains || [];
   if (gains.length) {
     out.log.push(`本周训练：${gains.length} 项属性成长，${train.trained} 名机师有成长。`);
   }
-  out.report = { train, repair, tech, lineup };
+
+  // 生成下一周训练盘（保留跨周训练卡）；日期真正前进后才生成
+  if (!state.flags.campaignEnd && (state.year !== prevYear || state.week !== prevWeek)) {
+    const next = generateBoard(state);
+    out.reportNextBoard = next ? { year: next.year, week: next.week, tiles: next.tiles.length } : null;
+    if (next) out.log.push(`下周训练盘已生成（${next.year} 年 W${String(next.week).padStart(2, '0')}，${next.tiles.length} 格）。`);
+  }
+
+  out.report = { train, repair, tech, lineup, board: boardTick, nextBoard: out.reportNextBoard || null };
   out.year = state.year;
   out.week = state.week;
   return out;
@@ -1155,6 +1173,17 @@ export function finishBattle(state, result = {}, battle = null) {
   // 战后第 1 周为普通周（07 §2.3.4：战后不再给缓冲周），日期 +1
   stepDate(state);
   summary.date = dateStr(state);
+
+  // 战后进入新的一周：生成该周训练盘（保留跨周训练卡），保证概况页回基地即可选格
+  if (!state.flags.campaignEnd) {
+    const board = generateBoard(state);
+    summary.board = board ? {
+      year: board.year, week: board.week, tiles: board.tiles.length,
+      cards: board.cards.length, maxCards: boardSpec(state).maxCards
+    } : null;
+  } else {
+    summary.board = boardSummary(state);
+  }
   return summary;
 }
 
@@ -1163,6 +1192,8 @@ export function campaignSummary(state) {
   const mission = currentMission(state);
   const next = nextBattleWeek(state);
   const front = getFront(state);
+  // 训练盘惰性初始化（旧存档/刚开局时保证概况页有本周盘可显示）
+  const board = ensureBoard(state);
   return {
     year: state.year, week: state.week, date: dateLabel(state.year, state.week),
     frontId: state.frontId, frontName: front ? front.name : state.frontId,
@@ -1173,6 +1204,13 @@ export function campaignSummary(state) {
     battleDue: !!mission,
     mission,
     nextBattle: next,
-    campaignEnd: !!state.flags.campaignEnd
+    campaignEnd: !!state.flags.campaignEnd,
+    board: board ? {
+      year: board.year, week: board.week, tiles: board.tiles.length,
+      selected: board.selected, autoTile: !!board.autoTile,
+      cards: board.cards.length, maxCards: boardSpec(state).maxCards,
+      teamFocus: (state.teamFocus || []).slice()
+    } : null,
+    teamFocus: (state.teamFocus || []).slice()
   };
 }

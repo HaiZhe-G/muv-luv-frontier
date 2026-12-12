@@ -1,10 +1,22 @@
-// 游戏状态：初始存档、存档读写、团队等级、单位属性
+﻿// 游戏状态：初始存档、存档读写、团队等级、单位属性
 import { DATA } from '../data/index.js';
 import { pickPortrait } from '../data/assets.js';
+import { rollStartingTraits } from '../data/traits.js';
 import {
   clamp, avg, sum, uid, ri, pick, shuffle, rng, dateLabel,
   N_MAX, SEATS, STAT_KEYS, grade
 } from './util.js';
+
+// 机甲装备属性：由 mecha-dev 的 js/sim/loadout.js 提供（weaponStats(unit) → 稀疏属性对象）。
+// 该模块尚未落地时用本地兜底（unit.slots + DATA.weapons.stats 求和），保证本模块可独立运行。
+// 注意：loadout.js 只应 import data 层，不要回引 core/state.js（避免 top-level await 循环）。
+let LOADOUT = null;
+try {
+  const mod = await import('../sim/loadout.js');
+  LOADOUT = mod || null;
+} catch (e) {
+  LOADOUT = null;
+}
 
 const SAVE_KEY = 'muvluv_frontier_save_v1';
 const VERSION = 1;
@@ -85,11 +97,12 @@ export function createPilot(state, opts = {}) {
   const names = (DATA.names && DATA.names[nation]) || { first: ['卫士'], last: ['无名'] };
   const first = pick(state, names.first || ['卫士']);
   const last = pick(state, names.last || ['无名']);
-  const base = 4 + ri(state, 0, 4);
+  // v3 数值：机师初始 3—6（3 + ri(0,3)，均值 4.5），不再 4—8。
+  const roll = () => clamp(3 + ri(state, 0, 3), 0, N_MAX);
   const stats = {};
-  for (const k of STAT_KEYS) stats[k] = clamp(base + ri(state, -1, 2), 0, N_MAX);
+  for (const k of STAT_KEYS) stats[k] = roll();
   const general = {};
-  for (let i = 1; i <= 9; i++) general['G' + i] = i === 7 ? (rng(state) < 0.5 ? 1 : 0) : clamp(base + ri(state, -1, 2), 0, N_MAX);
+  for (let i = 1; i <= 9; i++) general['G' + i] = i === 7 ? (rng(state) < 0.5 ? 1 : 0) : roll();
   const preferred = opts.preferred || pick(state, ['MELEE', 'RANGED']);
   const pilot = {
     id: 'p' + (state.pilots.length + 1) + '_' + Math.random().toString(36).slice(2, 6),
@@ -109,6 +122,13 @@ export function createPilot(state, opts = {}) {
     note: ''
   };
   pilot.portrait = pickPortrait(pilot.gender, pilot.id || pilot.name);
+  // 特性抽取使用独立随机流，不扰动战役/战斗的 state.rng 序列
+  const _savedRng = state.rng;
+  let _h = 2166136261;
+  for (const ch of String(pilot.id || pilot.name)) { _h ^= ch.charCodeAt(0); _h = Math.imul(_h, 16777619); }
+  state.rng = ((Number(_savedRng) || 1) ^ (_h >>> 0)) >>> 0;
+  try { pilot.personal = rollStartingTraits(state, pilot); } catch (e) { pilot.personal = []; }
+  state.rng = _savedRng;
   return pilot;
 }
 
@@ -127,10 +147,39 @@ export function createUnitFromChassis(state, chassis, index = 0) {
     pilotId: null, seat: null,
     repairWeeks: 0
   };
-  // 自动装默认武器
+  // 自动装默认武器：优先 loadout.defaultLoadout(chassis)（按国籍/安全件选择）；
+  // 未落地时退回「按槽位 size+type 找第一件」的旧逻辑。
+  let defaulted = null;
+  if (LOADOUT && typeof LOADOUT.defaultLoadout === 'function') {
+    try {
+      defaulted = LOADOUT.defaultLoadout(chassis);
+    } catch (e) { defaulted = null; }
+  }
+  if (Array.isArray(defaulted)) {
+    for (let i = 0; i < unit.slots.length; i++) {
+      const item = defaulted[i];
+      if (item == null) continue;
+      const slot = unit.slots[i];
+      if (typeof item === 'string') slot.weaponId = item;
+      else if (typeof item === 'object') {
+        const sid = item.slotId || item.id;
+        const wid = item.weaponId || item.wid || item.weapon;
+        if (wid) {
+          const target = (sid && unit.slots.find(s => s.id === sid)) || slot;
+          target.weaponId = wid;
+        }
+      }
+    }
+  } else if (defaulted && typeof defaulted === 'object') {
+    for (const [sid, wid] of Object.entries(defaulted)) {
+      if (!wid) continue;
+      const slot = unit.slots.find(s => s.id === sid || s.type === sid);
+      if (slot) slot.weaponId = wid;
+    }
+  }
   for (const slot of unit.slots) {
     if (slot.weaponId) continue;
-    const w = (DATA.weapons || []).find(x => x.size === slot.size && x.type === slot.type);
+    const w = (DATA.weapons || []).find(x => x.size === slot.size && x.type === slot.type && x.type !== 'SPECIAL');
     if (w) slot.weaponId = w.id;
   }
   return unit;
@@ -141,10 +190,52 @@ export function getUnit(state, id) { return state.units.find(u => u.id === id) |
 export function seatUnit(state, seat) { return getUnit(state, state.seats[seat]); }
 export function unitPilot(state, unit) { return unit && unit.pilotId ? getPilot(state, unit.pilotId) : null; }
 
+// 装备属性：优先 mecha-dev 的 loadout.weaponStats；缺文件/异常时本地兜底。
+// 返回稀疏对象（ACC/PWR/MOB/RNG/SNS/ANT，负值为配重/装甲带来的惩罚）。
+export function fallbackWeaponStats(unit) {
+  const out = {};
+  const slots = (unit && Array.isArray(unit.slots)) ? unit.slots : [];
+  const list = (DATA && Array.isArray(DATA.weapons)) ? DATA.weapons : [];
+  for (const slot of slots) {
+    if (!slot || !slot.weaponId) continue;
+    const w = list.find(x => x && x.id === slot.weaponId);
+    if (!w || !w.stats) continue;
+    for (const k of [...STAT_KEYS, 'ANT']) {
+      const v = Number(w.stats[k]);
+      if (Number.isFinite(v) && v !== 0) out[k] = (out[k] || 0) + v;
+    }
+  }
+  return out;
+}
+
+export function unitWeaponStats(unit) {
+  if (LOADOUT && typeof LOADOUT.weaponStats === 'function') {
+    try {
+      const r = LOADOUT.weaponStats(unit);
+      if (r && typeof r === 'object') return r;
+    } catch (e) { /* 落到本地兜底 */ }
+  }
+  return fallbackWeaponStats(unit);
+}
+
+// v3 最终属性：final[k] = clamp(pilot.stats[k] + chassis.stats[k]*2 + weaponStats[k], 0, N_MAX)
+// 机体/装备没有 CMD/EXE 列，其 ANT（通讯/指挥天线）按机体×2、装备×1 折算进 CMD/EXE；
+// 这样 UI（本函数）与 battle.js 的出战属性沿用同一口径。
 export function unitStats(state, unit) {
   const p = unitPilot(state, unit);
+  const chassis = (unit && unit.stats) || {};
+  const equip = unitWeaponStats(unit);
+  const ant = Number(chassis.ANT) || 0;
   const out = {};
-  for (const k of STAT_KEYS) out[k] = clamp((p ? p.stats[k] : 0) + ((unit && unit.stats && unit.stats[k]) || 0), 0, N_MAX);
+  for (const k of STAT_KEYS) {
+    let v = p && p.stats ? Number(p.stats[k]) || 0 : 0;
+    v += 2 * (Number(chassis[k]) || 0);
+    v += Number(equip[k]) || 0;
+    if (k === 'CMD' || k === 'EXE') {
+      v += 2 * ant + (Number(equip.ANT) || 0);   // 通讯天线：机体×2、装备×1
+    }
+    out[k] = clamp(v, 0, N_MAX);
+  }
   return out;
 }
 
@@ -226,3 +317,5 @@ export function autoCrew(state) {
     if (p) { p.mechId = u.id; u.pilotId = p.id; }
   }
 }
+
+

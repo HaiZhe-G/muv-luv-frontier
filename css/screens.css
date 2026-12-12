@@ -174,3 +174,24 @@
   .ei-vn-text { font-size: 13px; padding: 8px 10px; }
   #toast-root { bottom: 148px; }
 }
+
+/* ============================================================
+ * v3 接线：训练盘 / 科技树 / 评级 / 变体（布局与响应式）
+ * ========================================================== */
+.ei-board-wrap { width: 100%; margin: 0 0 14px; }
+.ei-page--tech { max-width: none; }
+.ei-recruit-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ei-table--slots { min-width: 520px; }
+@media (max-width: 760px) {
+  .ei-base-block .ei-techrow-main { min-width: 0; }
+  .ei-variant-fold { margin-left: 8px; }
+  .ei-rating { font-size: 10px; padding: 0 4px; margin-left: 4px; }
+  .ei-rating b { font-size: 10.5px; }
+  .ei-rating--lg b, .ei-rating--lg em { font-size: 19px; }
+  .ei-table--slots { min-width: 440px; }
+}
+@media (max-width: 560px) {
+  .ei-slotwrap { overflow-x: auto; }
+  .ei-table--slots { min-width: 430px; }
+  .ei-rating-panel-head .ei-rating { margin-left: 0; }
+}

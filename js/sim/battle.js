@@ -20,6 +20,7 @@
 //   damageEvents/breakerMoves/coreStrike。
 // ============================================================
 import { clamp, avg, makeRng, seatLabel, SEATS } from '../core/util.js';
+import { unitStats } from '../core/state.js';
 
 // ---------- 可选数据依赖（数据模块缺失时用内置兜底） ----------
 let DATA = null;
@@ -29,6 +30,14 @@ try {
 } catch (e) {
   DATA = null;
 }
+// 装备卡/装备属性：mecha-dev 的 loadout.js（只依赖 data 层，无循环）。缺失时本地兜底。
+let LOADOUT = null;
+try {
+  const mod = await import('../sim/loadout.js');
+  LOADOUT = mod || null;
+} catch (e) {
+  LOADOUT = null;
+}
 
 // ---------- 核心常数 ----------
 export const BATTLE_CONST = Object.freeze({
@@ -36,9 +45,9 @@ export const BATTLE_CONST = Object.freeze({
   MIN_ROUNDS: 3,           // 体验保护：全灭若发生在前 3 回合，按扫荡结算（保证战斗不至于 1—2 回合草草收场）
   BREAKS_PER_PHASE: 3,     // 每阶段 3 次受挫后交换阶段
   HAND_SIZE: 8,            // 玩家每回合手牌 8 张
-  // 成功率（BALANCE_BATTLE R4：斜率 0.006→0.011，钳制 10/95→15/90 减少锁定）
+  // 成功率（v3 概率放大：斜率 0.011→0.015；同档 40—60%，特化 build 65—75%，被克 25—35%）
   CHANCE_BASE: 0.50,
-  CHANCE_SLOPE: 0.011,
+  CHANCE_SLOPE: 0.015,
   CHANCE_MIN: 0.15,
   CHANCE_MAX: 0.90,
   // 伤害（BATTLE_REDESIGN §2）
@@ -64,10 +73,10 @@ export const BATTLE_CONST = Object.freeze({
   // 克制（cards.js 的 counter：族 → 点数；1 点 = +3pp 命中 / +6% 伤害）
   COUNTER_CHANCE: 0.03,
   COUNTER_DMG: 0.06,
-  // CMD / EXE 卡片属性直接折算（TL 之外的第二条活链）
-  CMD_CHANCE: 0.020,        // 卡牌 CMD +1 → 本方成功率 +2pp
-  EXE_CHANCE: 0.015,        // 卡牌 EXE +1 → 本方成功率 +1.5pp
-  EXE_DMG: 0.015,           // 卡牌 EXE +1 → 本方伤害 +1.5%
+  // CMD / EXE 卡片属性直接折算（TL 之外的第二条活链）；v3：单点 3pp，落在 3—15pp 卡片区间
+  CMD_CHANCE: 0.030,        // 卡牌 CMD +1 → 本方成功率 +3pp
+  EXE_CHANCE: 0.030,        // 卡牌 EXE +1 → 本方成功率 +3pp
+  EXE_DMG: 0.020,           // 卡牌 EXE +1 → 本方伤害 +2%
   // 缺编影响
   EMPTY_STAT_DEBUFF: 3,
   EMPTY_TL_DEBUFF: 2,
@@ -107,6 +116,10 @@ export const ENEMY_SCALING = {
   },
   gradeStat: { '-1': 1.08, '0': 1.05, '1': 1.10, '2': 1.12 },
   gradeStatGrowth: { '-1': 0.50, '0': 0.40, '1': 0.30, '2': 0.15 },
+  // v3 同档校准：新最终属性模型（机体×2 + 装备）下 BETA 模板整体偏低；
+  // 加值随年份按 t² 从 statOffset1974 升到 statOffset2001，让各年代同档胜率保持 40—70%。
+  statOffset1974: 0.5,
+  statOffset2001: 6.0,
 };
 
 // 突破阶段 I—IV 概率表（原 R4 表；内部仍用 R1—R4 表示 4 级突破）
@@ -187,24 +200,24 @@ export const CLUSTER_NAMES = Object.freeze({
 });
 
 // 特殊机制元数据（UI tooltip / 日志用）
-// 数值按 BALANCE_BATTLE R5 重标定：单卡摆动控制在 ±1档 / ±4-8pp / 小倍率，取消「陷阱卡」。
+// 数值按 v3 概率放大重标定：特殊机制成功率修正收进 6—20pp，单卡摆动 ≤1 档 / 小倍率，无「陷阱卡」。
 export const SPECIAL_META = Object.freeze({
-  CROSSFIRE: { name: '交叉火网', desc: '参战 ≥2 时，本方成功率 +6%、伤害 ×1.15' },
-  JAM: { name: '电子干扰', desc: '敌方成功率 −6%、战术等级 −2' },
-  SMOKE: { name: '烟幕规避', desc: '防御成功率 +8%，进攻方本回合无法推进' },
-  AMBUSH: { name: '伏击', desc: '防御成功率 +8%，反击伤害 ×1.15' },
-  DECAP: { name: '斩首行动', desc: '进攻成功率 −3%，伤害 ×1.35，优先打击敌方指挥/侦察单位' },
-  PINCER: { name: '钳形攻势', desc: '参战 ≥3 时，进攻成功率 +8%，突破阶段额外 +1' },
-  BARRAGE: { name: '弹幕覆盖', desc: '进攻成功率 −4%，对全部防御参战单位均摊 100% 伤害' },
+  CROSSFIRE: { name: '交叉火网', desc: '参战 ≥2 时，本方成功率 +8%、伤害 ×1.15' },
+  JAM: { name: '电子干扰', desc: '敌方成功率 −8%、战术等级 −2' },
+  SMOKE: { name: '烟幕规避', desc: '防御成功率 +10%，进攻方本回合无法推进' },
+  AMBUSH: { name: '伏击', desc: '防御成功率 +10%，反击伤害 ×1.15' },
+  DECAP: { name: '斩首行动', desc: '进攻成功率 −6%，伤害 ×1.35，优先打击敌方指挥/侦察单位' },
+  PINCER: { name: '钳形攻势', desc: '参战 ≥3 时，进攻成功率 +10%，突破阶段额外 +1' },
+  BARRAGE: { name: '弹幕覆盖', desc: '进攻成功率 −6%，对全部防御参战单位均摊 100% 伤害' },
   AP: { name: '破甲弹', desc: '伤害 ×1.10，无视目标机动减伤' },
   DRONE: { name: '维修无人机', desc: '治疗己方最低 HP 单位 45 点；本交火该方不造成伤害' },
   DATALINK: { name: '数据链', desc: '之后 2 回合己方成功率 +5%、战术等级 +1（可叠加，UI 显示层数）' },
   OVERLOAD: { name: '超载射击', desc: '伤害 ×1.20，每个进攻参战单位自损 4 HP' },
   DECOY: { name: '诱饵', desc: '本回合 70% 伤害转移到一名预备单位（无预备则无效）' },
-  SNIPEX: { name: '定点清除', desc: '只打一个目标，进攻成功率 +6%，伤害 ×1.25' },
-  FEIGN: { name: '佯退', desc: '防御成功率 +6%，下回合该方进攻成功率 +6%' },
+  SNIPEX: { name: '定点清除', desc: '只打一个目标，进攻成功率 +8%，伤害 ×1.25' },
+  FEIGN: { name: '佯退', desc: '防御成功率 +8%，下回合该方进攻成功率 +8%' },
   EMP: { name: '电磁脉冲', desc: '无效化敌方本回合特殊效果' },
-  TERRAIN: { name: '地形利用', desc: '仅防御方可用：防御成功率 +8%，D1 +1' },
+  TERRAIN: { name: '地形利用', desc: '仅防御方可用：防御成功率 +10%，D1 +1' },
 });
 
 const HP_BY_GEN = { 1: 170, 2: 230, 3: 320 };
@@ -307,7 +320,9 @@ function scaledStat(n, battle, tierFactor = 1) {
   const t = yearProgress(battle);
   const scale = S.stat1974 + (S.stat2001 - S.stat1974) * t;
   const iF = 1 + S.intensityStat * (enemyIntensityValue(battle) - 5);
-  return clamp(Math.round(7 + (n - 7) * scale * iF * tierFactor * gradeStatFactor(battle)), 0, 20);
+  const base = 7 + (n - 7) * scale * iF * tierFactor * gradeStatFactor(battle);
+  const off = (S.statOffset1974 || 0) + ((S.statOffset2001 || 0) - (S.statOffset1974 || 0)) * t * t;
+  return clamp(Math.round(base + off), 0, 20);
 }
 function enemyTierById(id) { return ENEMY_TIER_BY_ID[id] != null ? ENEMY_TIER_BY_ID[id] : 0; }
 function scaleEnemyTemplate(t, battle) {
@@ -420,14 +435,13 @@ function derivePlayerUnit(state, rawUnit, seat, idx, isReserve, reserveIndex) {
   const maxHp = Math.max(1, Number(rawUnit.maxHp) || Number(rawUnit.hp) || HP_BY_GEN[rawUnit.gen || 1] || 170);
   const hp = clamp(Number.isFinite(hpRaw) ? hpRaw : maxHp, 0, maxHp);
   if (hp <= 0) return emptyUnit('player', seat, idx, reserveIndex);
-  const ms = rawUnit.stats || {};
-  const ant = Number(ms.ANT) || 0;
+  // v3 最终属性 = 机师 + 机体×2 + 装备（与 core/state.unitStats 共用同一口径；
+  // 机体/装备的 ANT 由 unitStats 折算进 CMD/EXE）
+  const final = unitStats(state, rawUnit);
   const stats = {};
-  for (const k of ['ACC', 'PWR', 'MOB', 'RNG', 'SNS']) {
-    stats[k] = clamp(Math.round((pilot && pilot.stats ? Number(pilot.stats[k]) || 0 : 0) + (Number(ms[k]) || 0)), 0, 20);
+  for (const k of ['ACC', 'PWR', 'MOB', 'RNG', 'SNS', 'CMD', 'EXE']) {
+    stats[k] = clamp(Math.round(Number(final[k]) || 0), 0, 20);
   }
-  stats.CMD = clamp(Math.round(((pilot && pilot.stats ? Number(pilot.stats.CMD) || 0 : 0)) + ant), 0, 20);
-  stats.EXE = clamp(Math.round(((pilot && pilot.stats ? Number(pilot.stats.EXE) || 0 : 0)) + ant), 0, 20);
   const general = defaultGeneral();
   if (pilot && pilot.general) for (let i = 1; i <= 9; i++) {
     if (pilot.general['G' + i] != null) general['G' + i] = clamp(Math.round(Number(pilot.general['G' + i]) || 0), 0, 20);
@@ -443,6 +457,10 @@ function derivePlayerUnit(state, rawUnit, seat, idx, isReserve, reserveIndex) {
     chassisId: rawUnit.chassisId || null,
     gen: rawUnit.gen || 1,
     hp, maxHp, stats, general,
+    // 装备卡/换装判定要读实际挂载：保留槽位快照（只读副本，不改 state）
+    slots: Array.isArray(rawUnit.slots)
+      ? rawUnit.slots.map(s => ({ id: s && s.id, size: s && s.size, type: s && s.type, weaponId: s && s.weaponId }))
+      : [],
     traits: (rawUnit.traits || []).slice(),
     personal: (pilot && pilot.personal) ? pilot.personal.slice(0, 8) : [],
     stress: pilot ? Number(pilot.stress) || 0 : 0,
@@ -709,8 +727,8 @@ function persistentBonuses(battle, atkSide, defSide) {
   // 佯退：该方下一次作为进攻方时 +6%（记录在己方 effects 上，进攻时消费）
   const atkEff = battle.effects[atkSide];
   if (atkEff && atkEff.feign > 0) {
-    out.atkChance += 0.06;
-    out.notes.push('佯退战果：本阶段进攻成功率 +6%');
+    out.atkChance += 0.08;
+    out.notes.push('佯退战果：本阶段进攻成功率 +8%');
   }
   return out;
 }
@@ -865,11 +883,70 @@ function dataCardPool(role) {
   return pool.length ? pool : null;
 }
 
+// ============================================================
+// 装备来源卡：来自单位实际挂载武器（mecha-dev 的 loadout.weaponCards 优先，本地兜底）
+// ============================================================
+const WEAPON_MAIN_TYPES = ['BALLISTIC', 'ENERGY', 'MISSILE', 'MELEE', 'SPECIAL'];
+const WEAPON_TYPE_FAMILY = {
+  BALLISTIC: 'FIRE', ENERGY: 'FIRE', MISSILE: 'FIRE', MELEE: 'ASSAULT', SPECIAL: 'C2',
+  UTILITY: 'C2', ARMOR: 'GUARD'
+};
+
+// 本地兜底：每件主武器生成 1 张装备卡（loadout 缺失时才使用）
+function fallbackWeaponCards(unit) {
+  const out = [];
+  const list = (DATA && Array.isArray(DATA.weapons)) ? DATA.weapons : [];
+  const slots = (unit && Array.isArray(unit.slots)) ? unit.slots : [];
+  for (const slot of slots) {
+    if (!slot || !slot.weaponId) continue;
+    const w = list.find(x => x && x.id === slot.weaponId);
+    if (!w) continue;
+    const type = String(w.type || '').toUpperCase();
+    if (!WEAPON_MAIN_TYPES.includes(type)) continue;
+    const s = w.stats || {};
+    let primary = 'PWR', best = -Infinity;
+    for (const k of ['PWR', 'ACC', 'MOB', 'RNG', 'SNS']) {
+      const v = Number(s[k]) || 0;
+      if (v > best) { best = v; primary = k; }
+    }
+    const val = clamp(best > 0 ? Math.min(2, Math.ceil(best)) : 1, 1, 2);
+    const special = (w.special && SPECIAL_META[w.special]) ? w.special : null;
+    out.push({
+      id: 'EQ-' + w.id + '-' + (slot.id || 's'),
+      name: w.name || w.id,
+      family: WEAPON_TYPE_FAMILY[type] || 'FIRE',
+      tl: [3, 6],
+      primary,
+      secondary: 'ACC',
+      boost: { stat: primary, val },
+      counter: {},
+      special,
+      source: '装备',
+      sourceDetail: w.name || w.id,
+      desc: w.desc || '',
+    });
+  }
+  return out;
+}
+
+// 单位可用装备卡（loadout.weaponCards(unit) 优先；无模块/异常时兜底）
+export function weaponCardsOf(unit) {
+  if (!unit) return [];
+  if (LOADOUT && typeof LOADOUT.weaponCards === 'function') {
+    try {
+      const r = LOADOUT.weaponCards(unit);
+      if (Array.isArray(r)) return r;
+    } catch (e) { /* 落到本地兜底 */ }
+  }
+  return fallbackWeaponCards(unit);
+}
+
 function buildHand(battle, side, draw, role) {
   const cards = [];
   const pool = dataCardPool(role);
   const specPool = pool ? pool.filter(c => c.special) : [];
-  // 1) 按抽中的出击席配卡（职阶/装备来源）；优先普通卡，特殊卡由第 2 步统一发放
+  // 1) 按抽中的出击席配卡（职阶来源）；有实际挂载武器的单位替换为「装备」来源卡，
+  //    让手牌里的装备卡真的来自该出击席的武器（带 SPECIAL_META 的特殊卡计入 1—3 张特殊预算）。
   draw.draws.forEach(d => {
     if (d.empty) { cards.push(makeEmergencyCard(battle, role)); return; }
     const seatFam = role === 'atk' ? SEAT_ATK_FAMILY[d.seat] : SEAT_DEF_FAMILY[d.seat];
@@ -883,27 +960,44 @@ function buildHand(battle, side, draw, role) {
       else if (normal.length) raw = bPick(battle, normal);
       else raw = bPick(battle, pool);
     }
-    const card = raw ? makeDataCard(battle, role, raw) : makeFallbackCard(battle, role, d.seat, fam);
+    let card = raw ? makeDataCard(battle, role, raw) : makeFallbackCard(battle, role, d.seat, fam);
+    if (d.unit) {
+      const wcards = weaponCardsOf(d.unit);
+      if (wcards.length) {
+        const wc = bPick(battle, wcards);
+        const specialsNow = cards.filter(c => c && c.special).length;
+        if (wc && (!wc.special || specialsNow < 3)) {
+          const equipped = makeDataCard(battle, role, {
+            ...wc,
+            source: '装备',
+            sourceDetail: wc.sourceDetail || wc.name || '装备',
+          });
+          if (equipped) card = equipped;
+        }
+      }
+    }
     if (card) cards.push(card);
   });
-  // 2) 特殊机制卡 1—3 张随机（BALANCE_BATTLE R11：不再固定 ≥2 张，让普通卡参与手牌竞争）
-  const targetSpecial = clamp(1 + bInt(battle, 0, 2), 1, Math.max(1, BATTLE_CONST.HAND_SIZE - 2));
-  let specialAdded = 0;
+  // 2) 特殊机制卡：手牌特殊卡总量保持 1—3 张（装备卡可能已带特殊，先补到目标张数）
+  const targetSpecial = clamp(1 + bInt(battle, 0, 2), 1, 3);
+  const totalSpecial = () => cards.filter(c => c && c.special).length;
   if (specPool.length) {
     const shuffled = bShuffle(battle, specPool);
     for (const raw of shuffled) {
-      if (cards.length >= BATTLE_CONST.HAND_SIZE || specialAdded >= targetSpecial) break;
+      if (cards.length >= BATTLE_CONST.HAND_SIZE) break;
+      if (totalSpecial() >= targetSpecial) break;
       if (cards.some(c => c.id === raw.id)) continue;
       const card = makeDataCard(battle, role, raw);
-      if (card) { cards.push(card); specialAdded++; }
+      if (card) cards.push(card);
     }
   } else {
     const fallbackSide = role === 'atk' ? 'ATK' : 'DEF';
     const shuffled = bShuffle(battle, FALLBACK_SPECIALS.filter(sp => sp.side === fallbackSide));
     for (const sp of shuffled) {
-      if (cards.length >= BATTLE_CONST.HAND_SIZE || specialAdded >= targetSpecial) break;
+      if (cards.length >= BATTLE_CONST.HAND_SIZE) break;
+      if (totalSpecial() >= targetSpecial) break;
       const card = makeFallbackCard(battle, role, null, null, sp);
-      cards.push(card); specialAdded++;
+      cards.push(card);
     }
   }
   // 3) 补足到 8 张（普通卡随机）
@@ -1084,35 +1178,35 @@ function applySpecial(special, owner, ctx, pending, battle, card) {
   const note = meta ? `${meta.name}：${meta.desc}` : special;
   switch (special) {
     case 'CROSSFIRE':
-      if (ownerCount >= 2) { addChance(owner, 0.06); mulDmg(owner, 1.15); ctx.notes.push(`交叉火网：${ownerLabel}成功率 +6%、伤害 ×1.15`); }
+      if (ownerCount >= 2) { addChance(owner, 0.08); mulDmg(owner, 1.15); ctx.notes.push(`交叉火网：${ownerLabel}成功率 +8%、伤害 ×1.15`); }
       else ctx.notes.push('交叉火网：参战不足 2，未生效');
       break;
     case 'JAM':
-      addChance(foe, -0.06);
+      addChance(foe, -0.08);
       if (foe === 'atk') ctx.tlAtkMod -= 2; else ctx.tlDefMod -= 2;
-      ctx.notes.push('电子干扰：敌方成功率 −6%、战术等级 −2');
+      ctx.notes.push('电子干扰：敌方成功率 −8%、战术等级 −2');
       break;
     case 'SMOKE':
-      addChance(owner, 0.08);
+      addChance(owner, 0.10);
       if (owner === 'def') ctx.noAdvance = true;
-      ctx.notes.push('烟幕规避：防御成功率 +8%，进攻方本回合无法推进');
+      ctx.notes.push('烟幕规避：防御成功率 +10%，进攻方本回合无法推进');
       break;
     case 'AMBUSH':
-      addChance(owner, 0.08); mulDmg(owner, 1.15);
-      ctx.notes.push('伏击：防御成功率 +8%、反击伤害 ×1.15');
+      addChance(owner, 0.10); mulDmg(owner, 1.15);
+      ctx.notes.push('伏击：防御成功率 +10%、反击伤害 ×1.15');
       break;
     case 'DECAP':
-      addChance(owner, -0.03); mulDmg(owner, 1.35);
+      addChance(owner, -0.06); mulDmg(owner, 1.35);
       ctx.atkTarget = 'priority';
-      ctx.notes.push('斩首行动：成功率 −3%、伤害 ×1.35、优先打击指挥/侦察单位');
+      ctx.notes.push('斩首行动：成功率 −6%、伤害 ×1.35、优先打击指挥/侦察单位');
       break;
     case 'PINCER':
-      if (ownerCount >= 3) { addChance(owner, 0.08); ctx.extraAdvance += 1; ctx.notes.push('钳形攻势：成功率 +8%、突破阶段 +1'); }
+      if (ownerCount >= 3) { addChance(owner, 0.10); ctx.extraAdvance += 1; ctx.notes.push('钳形攻势：成功率 +10%、突破阶段 +1'); }
       else ctx.notes.push('钳形攻势：参战不足 3，未生效');
       break;
     case 'BARRAGE':
-      addChance(owner, -0.04); ctx.atkTarget = 'barrage';
-      ctx.notes.push('弹幕覆盖：成功率 −4%、对全部防御参战单位均摊伤害');
+      addChance(owner, -0.06); ctx.atkTarget = 'barrage';
+      ctx.notes.push('弹幕覆盖：成功率 −6%、对全部防御参战单位均摊伤害');
       break;
     case 'AP':
       mulDmg(owner, 1.10); ctx.ignoreMitigation = true;
@@ -1138,24 +1232,24 @@ function applySpecial(special, owner, ctx, pending, battle, card) {
       ctx.notes.push('诱饵：70% 伤害转移到预备单位（无预备则无效）');
       break;
     case 'SNIPEX':
-      addChance(owner, 0.06); mulDmg(owner, 1.25); ctx.atkTarget = 'single';
-      ctx.notes.push('定点清除：成功率 +6%、伤害 ×1.25、只打一个目标');
+      addChance(owner, 0.08); mulDmg(owner, 1.25); ctx.atkTarget = 'single';
+      ctx.notes.push('定点清除：成功率 +8%、伤害 ×1.25、只打一个目标');
       break;
     case 'FEIGN':
-      addChance(owner, 0.06);
-      ctx.notes.push('佯退：防御成功率 +6%、下回合该方进攻成功率 +6%');
+      addChance(owner, 0.08);
+      ctx.notes.push('佯退：防御成功率 +8%、下回合该方进攻成功率 +8%');
       break;
     case 'EMP':
       ctx.notes.push('电磁脉冲：无效化敌方本回合特殊效果');
       break;
     case 'TERRAIN':
       if (owner === 'def') {
-        addChance(owner, 0.08);
+        addChance(owner, 0.10);
         ctx.d1Bonus += 1;
-        ctx.notes.push('地形利用：防御成功率 +8%、D1 +1');
+        ctx.notes.push('地形利用：防御成功率 +10%、D1 +1');
       } else {
-        addChance(owner, 0.04);
-        ctx.notes.push('地形利用（非防御方）：进攻成功率 +4%（防御方使用时更强）');
+        addChance(owner, 0.05);
+        ctx.notes.push('地形利用（非防御方）：进攻成功率 +5%（防御方使用时更强）');
       }
       break;
     default:

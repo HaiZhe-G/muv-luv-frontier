@@ -1,0 +1,188 @@
+/* css/trait_tip.css —— 人物 / 机体特性悬浮窗（trait-dev 独占）
+ * 仅使用 trait-tip-* 自有类名；不覆盖其他模块样式。
+ * 依赖 style.css 的 --ei-* 主题变量（缺失时回退默认值）。 */
+
+.trait-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 9999;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
+  pointer-events: none;
+  font-family: var(--ei-font, "Microsoft YaHei", system-ui, sans-serif);
+  color: var(--ei-ink, #2a2118);
+  line-height: 1.5;
+}
+
+.trait-tip[hidden] {
+  display: none !important;
+}
+
+.trait-tip-card {
+  box-sizing: border-box;
+  padding: 10px 12px 11px;
+  background: var(--ei-cream-2, #fffaf0);
+  border: 2px solid var(--ei-ink, #2a2118);
+  border-radius: var(--ei-radius, 5px);
+  box-shadow: var(--ei-shadow-sm, 2px 2px 0 #2a2118);
+  animation: trait-tip-in 90ms ease-out;
+}
+
+@keyframes trait-tip-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.trait-tip-card.trait-tip--mecha {
+  border-color: var(--ei-blue, #2e7cd2);
+}
+
+.trait-tip-card--missing {
+  border-style: dashed;
+}
+
+.trait-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.trait-tip-kind {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--ei-ink-4, #a4947a);
+  white-space: nowrap;
+}
+
+.trait-tip-rarity {
+  flex: none;
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  color: #fff;
+  border-radius: 2px;
+  background: var(--ei-ink-4, #a4947a);
+}
+
+.trait-tip-rarity.trait-tip-r1 { background: var(--ei-ink-4, #a4947a); }
+.trait-tip-rarity.trait-tip-r2 { background: var(--ei-ink-3, #7a6a50); }
+.trait-tip-rarity.trait-tip-r3 { background: var(--ei-blue, #2e7cd2); }
+.trait-tip-rarity.trait-tip-r4 { background: var(--ei-orange, #f07f1e); }
+.trait-tip-rarity.trait-tip-r5 { background: var(--ei-purple, #8a6bc4); }
+.trait-tip-rarity.trait-tip-rneg { background: var(--ei-red, #d64545); }
+
+.trait-tip-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  word-break: break-word;
+}
+
+.trait-tip-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--ei-ink-3, #7a6a50);
+}
+
+.trait-tip-tag {
+  padding: 0 5px;
+  line-height: 15px;
+  border: 1px solid var(--ei-paper-3, #dccfae);
+  border-radius: 2px;
+  background: var(--ei-paper, #f1e7cd);
+  white-space: nowrap;
+}
+
+.trait-tip-score {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.trait-tip-score b {
+  font-size: 12px;
+  color: var(--ei-orange, #f07f1e);
+}
+
+.trait-tip-score em {
+  font-style: normal;
+  opacity: 0.8;
+}
+
+.trait-tip-scorebar {
+  display: block;
+  height: 4px;
+  margin: 4px 0 6px;
+  background: var(--ei-paper-2, #e8dcbd);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.trait-tip-scorebar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--ei-orange, #f07f1e), var(--ei-yellow, #f4c025));
+}
+
+.trait-tip-effects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.trait-tip-effect {
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+  border-radius: 2px;
+  background: var(--ei-paper, #f1e7cd);
+  border: 1px solid var(--ei-paper-3, #dccfae);
+  white-space: nowrap;
+}
+
+.trait-tip-effect--up {
+  color: var(--ei-green, #2f9e4f);
+  border-color: var(--ei-green-2, #79cf8c);
+  background: rgba(47, 158, 79, 0.10);
+}
+
+.trait-tip-effect--down {
+  color: var(--ei-red, #d64545);
+  border-color: var(--ei-red-2, #f2a3a0);
+  background: rgba(214, 69, 69, 0.08);
+}
+
+.trait-tip-effect--neutral {
+  color: var(--ei-ink-3, #7a6a50);
+}
+
+.trait-tip-desc {
+  font-size: 11px;
+  color: var(--ei-ink-2, #4a3b2a);
+  border-top: 1px dashed var(--ei-paper-3, #dccfae);
+  padding-top: 6px;
+  word-break: break-word;
+}
+
+@media (max-width: 560px) {
+  .trait-tip {
+    max-width: calc(100vw - 20px);
+  }
+  .trait-tip-card {
+    padding: 8px 10px 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trait-tip-card {
+    animation: none;
+  }
+}

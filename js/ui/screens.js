@@ -1,4 +1,4 @@
-// js/ui/screens.js —— 非战斗界面（奶油纸张 + 像素硬阴影 + Muv-Luv 素材）
+﻿// js/ui/screens.js —— 非战斗界面（奶油纸张 + 像素硬阴影 + Muv-Luv 素材）
 // 主接口：renderScreen(root, state, actions, tab)
 // 次级接口：openPilotDetail / openMechaDetail / openRecruitModal / openEventModal / renderEventBody / showEventById
 import {
@@ -10,6 +10,14 @@ import { DATA } from '../data/index.js';
 import { teamGrade, unitStats } from '../core/state.js';
 import { ART, pilotPortrait, mechaArt, betaArt, scene, icon } from '../data/assets.js';
 import { buildScheduleForYear, nextBattleWeek } from '../sim/campaign.js';
+import { upgradeQuote } from '../sim/base.js';
+// v3 系统接线：周训练盘 / 特性评级 / 装备机体 / 科技树 / 特性悬浮窗
+import { ensureBoard } from '../sim/board.js';
+import { renderBoard, bindBoard, renderBoardFacilityPanel } from './board_view.js';
+import { renderTechTree, bindTechTree } from './tech_tree.js';
+import { pilotRating } from '../sim/rating.js';
+import { slotView, compatibleWeapons, weaponTooltipHtml } from '../sim/loadout.js';
+import { traitTipAttrs } from './trait_tip.js';
 
 /* ============================================================
  * 0. 数据表 / 常量
@@ -45,7 +53,7 @@ const UNIT_STATUS = {
 const RES_ICON = { CR: '₡', SUP: '▣', GE: '◆', FUEL: '油', PART: '⚙', DATA: '⬢', REP: '★', POL: '⚑' };
 const GENERAL_TRAITS = [
   { key: 'G1', name: '乘胜追击', desc: '突破防线后发动核心打击时提高伤害' },
-  { key: 'G2', name: '战机判断', desc: '敌方已有突入单位时提升 ACC/PWR' },
+  { key: 'G2', name: '战机判断', desc: '敌方已有突入单位时提升攻击精度/火力' },
   { key: 'G3', name: '近战（进攻）', desc: '近战进攻时的属性修正' },
   { key: 'G4', name: '抗压', desc: '削减压力对自身数值的影响' },
   { key: 'G5', name: '近战（防守）', desc: '近战防守时的属性修正' },
@@ -208,6 +216,42 @@ function unitPower(state, unit) {
   const ratio = unit.maxHp > 0 ? clamp((unit.hp || 0) / unit.maxHp, 0, 1) : 1;
   return STAT_KEYS.reduce((sum, k) => sum + st[k], 0) / STAT_KEYS.length + ratio * 2;
 }
+
+/* ---------- v3：评级 / 特性 tooltip / 训练盘 / 变体 辅助 ---------- */
+function ratingOf(pilot, state) {
+  try {
+    const r = pilotRating(pilot, state);
+    return r && Number.isFinite(Number(r.stars)) ? r : null;
+  } catch (err) { return null; }
+}
+function ratingTag(r, cls) {
+  if (!r) return '';
+  return `<span class="ei-rating${cls ? ' ' + cls : ''}" title="综合评级 ${r.stars}/1000 · 特性分 ${r.traitScore} · 属性分 ${r.statScore} · 天赋 ${r.talentScore}"><b>★${fmt(r.stars)}</b><em>${esc(r.grade)}</em></span>`;
+}
+/** 特性 chip：带 data-trait-id，交给 attachTraitTips 渲染悬浮窗 */
+function traitChip(id, kind) {
+  const t = traitInfo(id);
+  const r = rarityInfo(t.rarity);
+  return `<span class="ei-trait ${r.cls}" ${traitTipAttrs(id, kind || 'pilot')}>${esc(t.name)}<em>${esc(r.label)}</em></span>`;
+}
+function ensureBoardSafe(state) {
+  try { return ensureBoard(state); } catch (err) { return null; }
+}
+const BASE_CHASSIS = new Map(MECHA.filter(m => !m.baseId && !m.variantOf).map(m => [m.id, m]));
+function baseOfChassis(m) { return m && m.baseId ? (MAP.mecha.get(m.baseId) || null) : (m || null); }
+function chassisUnlocked(state, m) {
+  if (!m) return false;
+  if (m.baseId) {
+    const base = baseOfChassis(m);
+    if (base && mechaUnlocked(state, base) && Number(m.year) <= Number((state && state.year) || 1974)) return true;
+    const node = techNode(state, m.techNode || m.baseId);
+    return !!(node && node.unlocked);
+  }
+  return mechaUnlocked(state, m);
+}
+function variantChip(m) {
+  return m && m.baseId ? chip(m.variantTag || '变体', 'orange') : '';
+}
 function seatOfUnit(state, unit) {
   if (!unit) return null;
   if (unit.seat) return unit.seat;
@@ -350,6 +394,7 @@ function rosterItem(state, pilot) {
   const unit = ((state.units) || []).find(u => u && u.pilotId === pilot.id) || null;
   const seat = seatOfUnit(state, unit);
   const stats = pilot.stats || {};
+  const rating = ratingOf(pilot, state);
   const minis = STAT_KEYS.map(k => {
     const v = Number(stats[k]) || 0;
     return `<span class="ei-mini" title="${esc(statLabel(k))} ${grade(v).label}"><i style="height:${clamp(v / 20 * 100, 4, 100)}%;background:${gcolor(v)}"></i></span>`;
@@ -361,6 +406,7 @@ function rosterItem(state, pilot) {
     <div class="ei-roster-main">
       <div class="ei-roster-name">${esc(pilot.name || '无名')}
         <span class="ei-roster-nation">${esc(nationLabel(pilot.nation))}${pilot.age != null ? ' · ' + esc(pilot.age) + '岁' : ''}</span>
+        ${rating ? `<span class="ei-roster-rating" title="综合评级">★${fmt(rating.stars)} <em>${esc(rating.grade)}</em></span>` : ''}
       </div>
       <div class="ei-roster-minis">${minis}</div>
     </div>
@@ -488,6 +534,10 @@ function renderOverview(root, state, actions) {
   const tg = teamGradeInfo(state);
   const week = Number(state.week) || 1;
   const battle = upcomingBattle(state);
+  ensureBoardSafe(state);
+  let boardHtml = '';
+  try { boardHtml = renderBoard(state, actions); }
+  catch (err) { console.error('[ui] 训练盘渲染失败', err); }
   const html = `<div class="ei-page ei-overview">
     <div class="ei-overview-grid">
       <aside class="ei-col-roster">
@@ -518,9 +568,10 @@ function renderOverview(root, state, actions) {
       </section>
       <aside class="ei-col-intel">${intelHtml(state)}</aside>
     </div>
+    ${boardHtml ? `<div class="ei-board-wrap">${boardHtml}</div>` : ''}
   </div>`;
 
-  mount(root, html, {
+  const shell = mount(root, html, {
     week() { act(actions, 'advanceWeek'); },
     advance() { act(actions, 'advanceToEventOrBattle'); },
     pilot(el) { openPilotDetail(state, pilotById(state, el.dataset.id), actions); },
@@ -538,6 +589,14 @@ function renderOverview(root, state, actions) {
       else toast(`W${w} 常规训练周`, 'info');
     }
   });
+  // 周训练盘：事件委托（选格 / 队伍训练重点），每次重渲染后重新绑定
+  if (shell) {
+    const boardEl = shell.querySelector('.bd-board');
+    if (boardEl) {
+      try { bindBoard(boardEl, state, actions); }
+      catch (err) { console.error('[ui] 训练盘绑定失败', err); }
+    }
+  }
 }
 
 /* ============================================================
@@ -547,6 +606,7 @@ function pilotCard(state, p) {
   const unit = ((state.units) || []).find(u => u && u.pilotId === p.id) || null;
   const seat = seatOfUnit(state, unit);
   const stats = p.stats || {};
+  const rating = ratingOf(p, state);
   const statCells = STAT_KEYS.map(k => {
     const v = Number(stats[k]) || 0;
     return `<div class="ei-pstat" title="${esc(statLabel(k))} ${grade(v).label}">
@@ -555,12 +615,9 @@ function pilotCard(state, p) {
       <b style="color:${gcolor(v)}">${esc(grade(v).label)}</b>
     </div>`;
   }).join('');
-  const traits = (Array.isArray(p.personal) ? p.personal : []).slice(0, 4).map(id => {
-    const t = traitInfo(id);
-    const r = rarityInfo(t.rarity);
-    return `<span class="ei-trait ${r.cls}" title="${esc(t.desc || '')}">${esc(t.name)}</span>`;
-  }).join('');
-  const totalTraits = (Array.isArray(p.personal) ? p.personal : []).length;
+  const personal = (Array.isArray(p.personal) ? p.personal : []);
+  const traits = personal.slice(0, 4).map(id => traitChip(id, 'pilot')).join('');
+  const totalTraits = personal.length;
   const stress = Math.round(Number(p.stress) || 0);
   const fatigue = Math.round(Number(p.fatigue) || 0);
   const injury = Math.round(Number(p.injuryWeeks) || 0);
@@ -570,10 +627,10 @@ function pilotCard(state, p) {
       ${statusBadge(p.status)}
     </div>
     <div class="ei-pilot-body">
-      <div class="ei-pilot-name">${esc(p.name || '无名')}</div>
+      <div class="ei-pilot-name">${esc(p.name || '无名')}${ratingTag(rating)}</div>
       <div class="ei-pilot-meta">${esc(nationLabel(p.nation))}${p.age != null ? ' · ' + esc(p.age) + ' 岁' : ''}${seat ? ' · ' + esc(String(seat).startsWith('R') ? '预备' : seat) : ' · 未编成'}</div>
       <div class="ei-pstats">${statCells}</div>
-      <div class="ei-pilot-traits">${traits || '<span class="ei-trait ei-trait--dim">无个人特性</span>'}${totalTraits > 4 ? `<span class="ei-trait ei-trait--dim">+${totalTraits - 4}</span>` : ''}</div>
+      <div class="ei-pilot-traits">${rating ? `<span class="ei-trait ei-trait--score">特性分 ${rating.traitScore}</span>` : ''}${traits || '<span class="ei-trait ei-trait--dim">无个人特性</span>'}${totalTraits > 4 ? `<span class="ei-trait ei-trait--dim">+${totalTraits - 4}</span>` : ''}</div>
       <div class="ei-pilot-cond">
         <span class="ei-cond"><em>压力</em>${bar(stress, 100, stressColor(stress))}<b>${stress}</b></span>
         <span class="ei-cond"><em>疲劳</em>${bar(fatigue, 100, fatigueColor(fatigue))}<b>${fatigue}</b></span>
@@ -616,6 +673,7 @@ export function openPilotDetail(state, pilot, actions) {
   const seat = seatOfUnit(state, unit);
   const stats = pilot.stats || {};
   const final = finalStats(state, pilot, unit);
+  const rating = ratingOf(pilot, state);
   const focusDraft = (Array.isArray(pilot.focus) ? pilot.focus.filter(k => STAT_KEYS.includes(k)) : []).slice(0, 3);
   const stress = Math.round(Number(pilot.stress) || 0);
   const fatigue = Math.round(Number(pilot.fatigue) || 0);
@@ -654,6 +712,15 @@ export function openPilotDetail(state, pilot, actions) {
         ${chip(nationLabel(pilot.nation), 'blue')}
         ${chip((pilot.gender === 'F' ? '女' : '男') + (pilot.age != null ? ' · ' + pilot.age + '岁' : ''))}
       </div>
+      ${rating ? `<div class="ei-rating-panel">
+        <div class="ei-rating-panel-head">${ratingTag(rating, 'ei-rating--lg')}<span class="ei-rating-panel-label">1—1000 星评级</span></div>
+        <div class="ei-rating-breakdown">
+          <span>特性分 <b>${rating.traitScore}</b></span>
+          <span>属性分 <b>${rating.statScore}</b></span>
+          <span>天赋 <b>${rating.talentScore}</b></span>
+          ${rating.veteranScore ? `<span>老兵 <b>${rating.veteranScore}</b></span>` : ''}
+        </div>
+      </div>` : ''}
       <div class="ei-detail-assign">配属：${esc(assignText)}</div>
       <div class="ei-detail-conds">
         <div class="ei-condline"><span>压力</span>${bar(stress, 100, stressColor(stress))}<b>${stress}</b></div>
@@ -669,11 +736,8 @@ export function openPilotDetail(state, pilot, actions) {
     <div class="ei-detail-right">
       <section class="ei-detail-sec"><h3>7 项属性</h3>${statRows}</section>
       <section class="ei-detail-sec"><h3>9 项通用特性</h3><div class="ei-traits9">${general}</div></section>
-      <section class="ei-detail-sec"><h3>个人特性 <em>（${personal.length} 条）</em></h3>
-        <div class="ei-traitpool">${personal.length ? personal.map(id => {
-      const t = traitInfo(id); const r = rarityInfo(t.rarity);
-      return `<span class="ei-trait ${r.cls}" title="${esc(t.desc || '')}">${esc(t.name)}<em>${esc(r.label)}</em></span>`;
-    }).join('') : '<span class="ei-muted">暂无个人特性（可通过事件 / 训练 / 战斗获得）</span>'}</div>
+      <section class="ei-detail-sec"><h3>个人特性 <em>（${personal.length} 条 · 悬停查看评分）</em></h3>
+        <div class="ei-traitpool">${personal.length ? personal.map(id => traitChip(id, 'pilot')).join('') : '<span class="ei-muted">暂无个人特性（可通过事件 / 训练 / 战斗获得）</span>'}</div>
       </section>
       <section class="ei-detail-sec"><h3>训练倾向 <em>（选 1—3 项）</em></h3>
         <div class="ei-focusrow" data-focus-row>${focusButtons(focusDraft)}</div>
@@ -758,7 +822,9 @@ export function openRecruitModal(state, actions) {
       <li><span>当前战线</span><b>${esc(front ? front.name : '—')}</b></li>
       <li><span>生源质量</span><b>${front && front.recruit ? '★'.repeat(clamp(Number(front.recruit), 1, 5)) : '—'}</b></li>
       <li><span>在役 / 学员</span><b>${active} / ${cadet}</b></li>
+      <li><span>新兵特性</span><b>随机 0—3 条</b></li>
     </ul>
+    <p class="ei-muted ei-tip">新兵自带随机个人特性（0—3 条，普通/稀有/传说）；个人特性悬停可查看评分与效果。</p>
     <div class="ei-vn-actions">
       <button type="button" class="btn btn-primary" data-act="recruit-now">招募一名学员</button>
     </div>
@@ -794,6 +860,12 @@ function weaponFits(slot, w) {
   return sizeRank(w.size) <= sizeRank(slot.size);
 }
 function weaponsText(unit) {
+  try {
+    const sv = slotView(unit);
+    if (sv.length) {
+      return sv.map(s => `<span class="ei-wpn${s.weaponId ? '' : ' ei-wpn--empty'}" title="${esc(s.sizeLabel)} · ${esc(s.typeLabel)}">${esc(s.weaponName)}</span>`).join('');
+    }
+  } catch (err) { /* 回退旧逻辑 */ }
   const slots = Array.isArray(unit && unit.slots) ? unit.slots : [];
   if (!slots.length) return '<span class="ei-muted">无挂载</span>';
   return slots.map(s => `<span class="ei-wpn" title="${esc(s.type || '')} / ${esc(s.size || '')}">${esc(weaponName(s.weaponId))}</span>`).join('');
@@ -801,6 +873,7 @@ function weaponsText(unit) {
 
 function unitCard(state, unit) {
   const chassis = mechaOf(unit);
+  const base = chassis && chassis.baseId ? (MAP.mecha.get(chassis.baseId) || null) : null;
   const pilot = pilotById(state, unit.pilotId);
   const seat = seatOfUnit(state, unit);
   const ratio = unit.maxHp > 0 ? clamp((Number(unit.hp) || 0) / unit.maxHp, 0, 1) : 0;
@@ -809,8 +882,8 @@ function unitCard(state, unit) {
       ${unitStatusBadge(unit.status)}
     </div>
     <div class="ei-mecha-body">
-      <div class="ei-mecha-name">${esc(unit.name || (chassis ? chassis.name : unit.chassisId))}</div>
-      <div class="ei-mecha-meta">${esc(nationLabel(unit.nation || (chassis && chassis.nation)))} · ${esc(chassis && chassis.gen != null ? chassis.gen + ' 代' : '—')}${chassis && chassis.year ? ' · ' + esc(chassis.year) : ''}</div>
+      <div class="ei-mecha-name">${esc(unit.name || (chassis ? chassis.name : unit.chassisId))}${variantChip(chassis)}</div>
+      <div class="ei-mecha-meta">${esc(nationLabel(unit.nation || (chassis && chassis.nation)))} · ${esc(chassis && chassis.gen != null ? chassis.gen + ' 代' : '—')}${chassis && chassis.year ? ' · ' + esc(chassis.year) : ''}${base ? ' · 基础 ' + esc(base.name) : ''}</div>
       <div class="ei-mecha-hp">
         <span>HP</span>${bar(unit.hp, unit.maxHp, hpColor(ratio), 'ei-bar--lg')}<b>${fmt(unit.hp || 0)}/${fmt(unit.maxHp || 0)}</b>
       </div>
@@ -824,16 +897,18 @@ function unitCard(state, unit) {
 }
 
 function chassisRow(state, m) {
-  const node = techNode(state, m.nodeId || m.node || m.id);
-  const unlocked = mechaUnlocked(state, m);
+  const base = m && m.baseId ? (MAP.mecha.get(m.baseId) || null) : null;
+  const node = techNode(state, m.nodeId || m.node || m.techNode || m.id);
+  const unlocked = chassisUnlocked(state, m);
   const pct = nodePct(node);
   const year = Number(m.year) || 1974;
   const near = !unlocked && year <= (Number(state.year) || 1974) + 8;
-  return `<div class="ei-techrow${unlocked ? ' is-unlocked' : ''}">
-    <div class="ei-techrow-art"><img class="ei-techrow-img" src="${esc(mechaArt(m.id))}" alt="" loading="eager"></div>
+  const artId = m.baseId ? m.baseId : m.id;
+  return `<div class="ei-techrow${unlocked ? ' is-unlocked' : ''}${m.baseId ? ' is-variant' : ''}">
+    <div class="ei-techrow-art"><img class="ei-techrow-img" src="${esc(mechaArt(artId))}" alt="" loading="lazy"></div>
     <div class="ei-techrow-main">
-      <div class="ei-techrow-name">${esc(m.name || m.id)}
-        <span class="ei-techrow-year">${year} · ${esc(nationLabel(m.nation))} · ${esc(m.gen != null ? m.gen + '代' : '')}</span>
+      <div class="ei-techrow-name">${esc(m.name || m.id)}${variantChip(m)}
+        <span class="ei-techrow-year">${year} · ${esc(nationLabel(m.nation))} · ${esc(m.gen != null ? m.gen + '代' : '')}${base ? ' · 基础 ' + esc(base.name) : ''}</span>
       </div>
       <div class="ei-techrow-meta">
         ${unlocked ? '<span class="ei-badge ei-badge--ok">已解锁</span>' : near ? '<span class="ei-badge ei-badge--warn">可加速</span>' : '<span class="ei-badge ei-badge--muted">未解锁</span>'}
@@ -845,16 +920,26 @@ function chassisRow(state, m) {
     <div class="ei-techrow-side">
       ${unlocked
       ? `<button type="button" class="btn btn-sm" data-act="buy" data-id="${esc(m.id)}">采购</button>`
-      : `<button type="button" class="btn btn-sm btn-ghost" data-act="accel" data-id="${esc(m.id)}">DATA 加速</button>`}
+      : (m.baseId
+        ? '<span class="ei-muted ei-tip">随基础机解锁 · 到年列装</span>'
+        : `<button type="button" class="btn btn-sm btn-ghost" data-act="accel" data-id="${esc(m.id)}">DATA 加速</button>`)}
     </div>
   </div>`;
 }
 
 function renderMecha(root, state, actions) {
   const units = (state.units || []);
+  const bases = MECHA.filter(m => !m.baseId && !m.variantOf);
+  const variantsByBase = new Map();
+  MECHA.forEach(m => {
+    if (m && m.baseId) {
+      if (!variantsByBase.has(m.baseId)) variantsByBase.set(m.baseId, []);
+      variantsByBase.get(m.baseId).push(m);
+    }
+  });
   const groups = (() => {
     const map = new Map();
-    MECHA.forEach(m => {
+    bases.forEach(m => {
       const n = m.nation || 'UN';
       if (!map.has(n)) map.set(n, []);
       map.get(n).push(m);
@@ -862,21 +947,32 @@ function renderMecha(root, state, actions) {
     const order = [...NATION_ORDER.filter(n => map.has(n)), ...[...map.keys()].filter(n => !NATION_ORDER.includes(n))];
     return order.map(n => ({ nation: n, list: map.get(n).slice().sort((a, b) => (a.year || 0) - (b.year || 0) || (a.gen || 0) - (b.gen || 0)) }));
   })();
+  const variantCount = MECHA.length - bases.length;
   const html = `<div class="ei-page">
-    ${pageHead('機體格納庫', '机体与科技树', `我方 ${units.length} 台机体 · 科技节点 ${MECHA.length} 项 · 当前 ${esc(state.year)} 年`,
+    ${pageHead('機體格納庫', '机体与科技树', `我方 ${units.length} 台机体 · 基础机 ${bases.length} 型 / 变体 ${variantCount} 型 · 当前 ${esc(state.year)} 年`,
     `<button type="button" class="btn" data-act="supply">申请 UN 配给</button>`)}
     <section class="ei-panel">
-      <div class="ei-panelhead"><h2 class="ei-panel-title">配属机体</h2><span class="ei-panel-sub">9 席 + 3 预备</span></div>
+      <div class="ei-panelhead"><h2 class="ei-panel-title">配属机体</h2><span class="ei-panel-sub">9 席 + 3 预备 · 槽位与武装随机体差异</span></div>
       <div class="ei-mecha-grid">
         ${units.length ? units.map(u => unitCard(state, u)).join('') : emptyState('还没有机体，去下方采购或等待 UN 配给')}
       </div>
     </section>
     <section class="ei-panel">
-      <div class="ei-panelhead"><h2 class="ei-panel-title">開發 / 採購</h2><span class="ei-panel-sub">已解锁 ${MECHA.filter(m => mechaUnlocked(state, m)).length} / ${MECHA.length}</span></div>
+      <div class="ei-panelhead"><h2 class="ei-panel-title">開發 / 採購</h2><span class="ei-panel-sub">基础机解锁 ${bases.filter(m => chassisUnlocked(state, m)).length}/${bases.length} · 展开基础卡查看变体</span></div>
       <div class="ei-tech-groups">
-        ${groups.map(g => `<details class="ei-techgroup"${g.list.some(m => mechaUnlocked(state, m)) ? ' open' : ''}>
-          <summary><b>${esc(nationLabel(g.nation))}</b><span class="ei-muted">${g.list.length} 台 · ${g.list[0] ? g.list[0].year : ''}—${g.list[g.list.length - 1] ? g.list[g.list.length - 1].year : ''}</span></summary>
-          <div class="ei-techrows">${g.list.map(m => chassisRow(state, m)).join('')}</div>
+        ${groups.map(g => `<details class="ei-techgroup"${g.list.some(m => chassisUnlocked(state, m)) ? ' open' : ''}>
+          <summary><b>${esc(nationLabel(g.nation))}</b><span class="ei-muted">${g.list.length} 基础机 · 变体 ${g.list.reduce((n, m) => n + (variantsByBase.get(m.id) || []).length, 0)}</span></summary>
+          <div class="ei-techrows">${g.list.map(m => {
+      const vars = variantsByBase.get(m.id) || [];
+      const unlockedVars = vars.filter(v => chassisUnlocked(state, v)).length;
+      return `<div class="ei-base-block${chassisUnlocked(state, m) ? ' is-unlocked' : ''}">
+              ${chassisRow(state, m)}
+              ${vars.length ? `<details class="ei-variant-fold">
+                <summary class="ei-variant-toggle">变体 ×${vars.length} <em>已解锁 ${unlockedVars}</em></summary>
+                <div class="ei-variant-list">${vars.map(v => chassisRow(state, v)).join('')}</div>
+              </details>` : '<div class="ei-variant-none">无变体</div>'}
+            </div>`;
+    }).join('')}</div>
         </details>`).join('')}
       </div>
     </section>
@@ -900,6 +996,7 @@ function renderMecha(root, state, actions) {
 export function openMechaDetail(state, unit, actions) {
   if (!unit) { toast('找不到该机体', 'warn'); return null; }
   const chassis = mechaOf(unit);
+  const baseChassis = chassis && chassis.baseId ? (MAP.mecha.get(chassis.baseId) || null) : null;
   const pilot = pilotById(state, unit.pilotId);
   const seat = seatOfUnit(state, unit);
   const ratio = unit.maxHp > 0 ? clamp((Number(unit.hp) || 0) / unit.maxHp, 0, 1) : 0;
@@ -910,32 +1007,41 @@ export function openMechaDetail(state, unit, actions) {
     return `<div class="ei-mechstat"><span>${esc(statLabel(k) || (k === 'ANT' ? '通讯天线' : k))}</span><b style="color:${gcolor(v * 4)}">+${esc(String(v))}</b></div>`;
   }).join('');
   const traits = Array.isArray(unit.traits) ? unit.traits : [];
-  const slots = Array.isArray(unit.slots) ? unit.slots : [];
-  const slotRows = slots.map(slot => {
-    let fits = WEAPONS.filter(w => weaponFits(slot, w));
-    const loose = fits.length === 0;
-    if (loose) fits = WEAPONS.slice();
-    const options = ['<option value="">— 空 —</option>'].concat(fits.map(w => {
-      const sel = w.id === slot.weaponId ? ' selected' : '';
-      return `<option value="${esc(w.id)}"${sel}>${esc(w.name)}（${esc(w.size || '?')}·${esc(w.type || '通用')}）</option>`;
-    })).join('');
-    return `<tr>
-      <td class="ei-num">${esc(slot.id || '—')}</td>
-      <td>${chip(String(slot.size || '?'), 'muted')} ${chip(String(slot.type || '通用'), 'blue')}</td>
-      <td>${esc(weaponName(slot.weaponId))}</td>
-      <td><div class="ei-refit"><select class="ei-select" data-slot="${esc(slot.id)}">${options}</select><button type="button" class="btn btn-sm" data-act="equip" data-slot="${esc(slot.id)}">换装</button></div>${loose ? '<div class="ei-muted ei-tip">该槽位无严格兼容武装，已放开全部武装。</div>' : ''}</td>
-    </tr>`;
-  }).join('');
+  let slotRows = '';
+  try {
+    const sv = slotView(unit);
+    slotRows = sv.map(slot => {
+      const rawSlot = { id: slot.id, size: slot.size, type: slot.type };
+      const fits = compatibleWeapons(rawSlot);
+      const options = ['<option value="">— 空 —</option>'].concat(fits.map(w => {
+        const sel = w.id === slot.weaponId ? ' selected' : '';
+        return `<option value="${esc(w.id)}"${sel}>${esc(w.name)}（${esc(w.size || '?')}·${esc(String(w.type || '通用'))}）</option>`;
+      })).join('');
+      const weaponCell = slot.weaponId
+        ? `<span class="tt-tipwrap"><span class="tt-tip-wname">${esc(slot.weaponName)}</span>${weaponTooltipHtml(slot.weaponId)}</span>`
+        : '<span class="ei-muted">— 空 —</span>';
+      return `<tr>
+        <td class="ei-num">${esc(slot.id)}</td>
+        <td>${chip(slot.sizeLabel, 'muted')} ${chip(slot.typeLabel, 'blue')}</td>
+        <td>${weaponCell}</td>
+        <td><div class="ei-refit"><select class="ei-select" data-slot="${esc(slot.id)}">${options}</select><button type="button" class="btn btn-sm" data-act="equip" data-slot="${esc(slot.id)}" data-size="${esc(slot.size)}" data-type="${esc(slot.type)}">换装</button></div></td>
+      </tr>`;
+    }).join('');
+  } catch (err) {
+    console.error('[ui] 槽位视图失败', err);
+    slotRows = `<tr><td colspan="4">${emptyState('槽位数据读取失败')}</td></tr>`;
+  }
 
   const body = `<div class="ei-detail ei-detail--mecha">
     <div class="ei-detail-left ei-detail-left--mecha">
       <div class="ei-mecha-stage">${mechaImg(unit.chassisId, 'ei-mecha-stage-img')}</div>
-      <div class="ei-detail-name">${esc(chassis ? chassis.name : (unit.name || unit.chassisId))}</div>
+      <div class="ei-detail-name">${esc(chassis ? chassis.name : (unit.name || unit.chassisId))}${variantChip(chassis)}</div>
       <div class="ei-detail-badges">
         ${unitStatusBadge(unit.status)}
         ${chip(nationLabel(unit.nation || (chassis && chassis.nation)), 'blue')}
         ${chip(chassis && chassis.gen != null ? chassis.gen + ' 代' : '—')}
         ${chip(chassis && chassis.year ? '服役 ' + chassis.year : '—')}
+        ${baseChassis ? chip('基础 ' + baseChassis.name, 'muted') : ''}
       </div>
       <div class="ei-detail-conds">
         <div class="ei-condline"><span>HP</span>${bar(unit.hp, unit.maxHp, hpColor(ratio))}<b>${fmt(unit.hp || 0)} / ${fmt(unit.maxHp || 0)}</b></div>
@@ -946,16 +1052,16 @@ export function openMechaDetail(state, unit, actions) {
         <span>席位 <b>${esc(seat ? (String(seat).startsWith('R') ? '预备 ' + seat.slice(1) : seat + ' ' + seatLabel(seat)) : '未编入')}</b></span>
       </div>
       <div class="ei-traits9 ei-traits9--mecha">
-        <div class="ei-traitrow"><span>机体特性</span></div>
-        <div class="ei-traitpool">${traits.length ? traits.map(id => { const t = traitInfo(id); return `<span class="ei-trait r2" title="${esc(t.desc || '')}">${esc(t.name)}</span>`; }).join('') : '<span class="ei-muted">无</span>'}</div>
+        <div class="ei-traitrow"><span>机体特性 <em>（悬停查看评分）</em></span></div>
+        <div class="ei-traitpool">${traits.length ? traits.map(id => traitChip(id, 'mecha')).join('') : '<span class="ei-muted">无</span>'}</div>
       </div>
     </div>
     <div class="ei-detail-right">
       <section class="ei-detail-sec"><h3>机体 6 项加值</h3><div class="ei-mechstats">${statCells}</div>
-        <p class="ei-muted ei-tip">ACC/PWR/MOB/RNG/SNS + 通讯天线（只作用于 CMD/EXE）。</p>
+        <p class="ei-muted ei-tip">攻击精度/火力/机动/射程/索敌 + 通讯天线（只作用于指挥/执行）。</p>
       </section>
-      <section class="ei-detail-sec"><h3>挂载与改装 <em>（≤ 槽位大小且类型兼容）</em></h3>
-        <div class="ei-tablewrap"><table class="ei-table">
+      <section class="ei-detail-sec"><h3>挂载与改装 <em>（按槽位大小/类型校验兼容；悬停武装查看属性/特殊/生成卡）</em></h3>
+        <div class="ei-slotwrap"><table class="ei-table ei-table--slots">
           <thead><tr><th>槽位</th><th>大小 / 类型</th><th>当前武装</th><th>更换</th></tr></thead>
           <tbody>${slotRows || `<tr><td colspan="4">${emptyState('该机体没有可改装槽位')}</td></tr>`}</tbody>
         </table></div>
@@ -970,10 +1076,14 @@ export function openMechaDetail(state, unit, actions) {
     if (el.dataset.act !== 'equip') return;
     ev.preventDefault();
     const slotId = el.dataset.slot;
+    const slot = { size: el.dataset.size, type: el.dataset.type };
     const row = el.closest('tr');
     const select = row ? row.querySelector('select') : null;
     const weaponId = select ? select.value : '';
     if (!weaponId) { toast('请先选择一件武装', 'warn'); return; }
+    let fits = [];
+    try { fits = compatibleWeapons(slot); } catch (err) { fits = []; }
+    if (!fits.some(w => w.id === weaponId)) { toast('该武装与槽位不兼容（大小或类型不符）', 'warn'); return; }
     const ok = act(actions, 'equipWeapon', unit.id, slotId, weaponId);
     if (ok === false) { toast('换装失败：类型/大小不兼容或资源不足', 'error'); return; }
     closeModal();
@@ -1159,15 +1269,29 @@ function renderBase(root, state, actions) {
   const expense = personnel + upkeep;
   const repairQueue = (state.units || []).filter(u => u && (u.status === 'repair' || Number(u.repairWeeks) > 0));
   const medQueue = (state.pilots || []).filter(p => p && (p.status === 'injured' || Number(p.injuryWeeks) > 0));
+  // v3：本周训练盘与设施联动（升级后 app 会重渲染，面板随之刷新）
+  ensureBoardSafe(state);
+  let facilityPanel = '';
+  try { facilityPanel = renderBoardFacilityPanel(state); }
+  catch (err) { console.error('[ui] 训练盘设施面板渲染失败', err); }
   const facCards = FACILITIES.map(f => {
     const lv = facilityLevel(state, f.key);
     const maxed = lv >= 5;
+    let q = null;
+    try { q = upgradeQuote(state, f.key); } catch (err) { q = null; }
+    const costText = maxed
+      ? '已满级'
+      : (q && q.ok ? `预计 ${fmt(q.cr)} CR · ${fmt(q.sup)} SUP` : ((q && q.reason) || '条件未知'));
+    const needs = q && q.ok ? [
+      q.need && q.need.command ? `需指挥 Lv${q.need.command}` : '',
+      q.need && q.need.pol ? `需政治 ≥${q.need.pol}` : ''
+    ].filter(Boolean) : [];
     return `<div class="ei-faccard">
       <div class="ei-faccard-head"><div><b>${esc(f.name)}</b><span class="ei-faccard-jp">${esc(f.jp)}</span></div><span class="ei-lv">Lv${lv}</span></div>
       <div class="ei-faccard-desc">${esc(f.desc)}</div>
       <div class="ei-faccard-effect">${esc(facilityEffect(f.key, lv))}</div>
       <div class="ei-faccard-foot">
-        <span class="ei-muted">${maxed ? '已满级' : '预计 ' + fmt(upgradeCost(lv)) + ' CR'}</span>
+        <span class="ei-muted">${esc(costText)}${needs.length ? ' · ' + esc(needs.join(' / ')) : ''}</span>
         <button type="button" class="btn btn-sm${maxed ? '' : ' btn-primary'}" data-act="upgrade" data-key="${f.key}"${maxed ? ' disabled' : ''}>${maxed ? '满级' : '升级'}</button>
       </div>
     </div>`;
@@ -1200,16 +1324,24 @@ function renderBase(root, state, actions) {
       <div class="ei-panelhead"><h2 class="ei-panel-title">9 類施設</h2><span class="ei-panel-sub">升级费用为界面估算，以实际结算为准</span></div>
       <div class="ei-facgrid">${facCards}</div>
     </section>
+    <section class="ei-panel ei-board-fac-panel">
+      <div class="ei-panelhead"><h2 class="ei-panel-title">訓練盤聯動</h2><span class="ei-panel-sub">设施等级 → 解锁格子 / 品质 / 训练卡位</span></div>
+      ${facilityPanel || '<p class="ei-muted ei-emptyline">本周训练盘尚未生成，推进一周后刷新。</p>'}
+    </section>
   </div>`;
   mount(root, html, {
     upgrade(el) {
       const key = el.dataset.key;
       const f = FACILITIES.find(x => x.key === key);
-      const lv = facilityLevel(state, key);
-      if (lv >= 5) { toast('该设施已满级', 'info'); return; }
+      let q = null;
+      try { q = upgradeQuote(state, key); } catch (err) { q = null; }
+      if (!q) { toast('无法读取升级条件', 'warn'); return; }
+      if (!q.ok) { toast(q.reason || '升级条件不足', 'warn'); return; }
+      if ((Number(state.resources.CR) || 0) < q.cr) { toast(`资金不足（需 ${fmt(q.cr)} CR）`, 'warn'); return; }
+      if ((Number(state.resources.SUP) || 0) < q.sup) { toast(`物资不足（需 ${fmt(q.sup)} 吨）`, 'warn'); return; }
       confirmDialog({
         title: '升级设施',
-        text: `将 ${f ? f.name : key} 从 Lv${lv} 升级到 Lv${lv + 1}，预计消耗 ${fmt(upgradeCost(lv))} CR（以结算为准）。确认？`,
+        text: `将 ${f ? f.name : key} 从 Lv${q.level} 升级到 Lv${q.nextLevel}，消耗 ${fmt(q.cr)} CR、${fmt(q.sup)} SUP。确认？`,
         okText: '升级'
       }).then(ok => {
         if (!ok) return;
@@ -1281,59 +1413,21 @@ function renderFronts(root, state, actions) {
  * 9. 科技页
  * ========================================================== */
 function renderTech(root, state, actions) {
-  const points = Number(state.research && state.research.points) || 0;
-  const dataByNation = (state.tech && state.tech.dataByNation) || {};
-  const maxData = Math.max(1, ...NATION_ORDER.map(n => Number(dataByNation[n]) || 0));
-  const dataBars = NATION_ORDER.map(n => {
-    const v = Number(dataByNation[n]) || 0;
-    return `<div class="ei-nationdata"><span>${esc(nationLabel(n))}</span>${bar(v, maxData, 'var(--ei-blue)')}<b>${fmt(v)}</b></div>`;
-  }).join('');
-  const groups = (() => {
-    const map = new Map();
-    MECHA.forEach(m => {
-      const n = m.nation || 'UN';
-      if (!map.has(n)) map.set(n, []);
-      map.get(n).push(m);
-    });
-    return [...NATION_ORDER.filter(n => map.has(n)), ...[...map.keys()].filter(n => !NATION_ORDER.includes(n))]
-      .map(n => ({ nation: n, list: map.get(n).slice().sort((a, b) => (a.year || 0) - (b.year || 0)) }));
-  })();
-  const currentYear = Number(state.year) || 1974;
-  const testCandidates = MECHA.filter(m => Number(m.year) <= currentYear && Number(m.gen) >= 2).slice(-6);
-  const nodeRows = groups.map(g => `<div class="ei-techgroup-block">
-    <h3 class="ei-subhead">${esc(nationLabel(g.nation))} <em>${g.list.filter(m => mechaUnlocked(state, m)).length}/${g.list.length} 已解锁</em></h3>
-    ${g.list.map(m => chassisRow(state, m)).join('')}
-  </div>`).join('');
-
-  const html = `<div class="ei-page">
-    ${pageHead('開發部', '科技研发', `各国按历史进度自动研发；通用 DATA 可直接投入加速`, `<div class="ei-databig"><span>通用 DATA</span><b>${fmt(points)}</b></div>`)}
-    <div class="ei-tech-top">
-      <section class="ei-panel">
-        <div class="ei-panelhead"><h2 class="ei-panel-title">各國數據積累</h2></div>
-        <div class="ei-nationdatas">${dataBars}</div>
-      </section>
-      <section class="ei-panel ei-testpanel">
-        <div class="ei-panelhead"><h2 class="ei-panel-title">テスト機</h2><span class="ei-panel-sub">年末 W50 配给</span></div>
-        ${testCandidates.length
-      ? `<div class="ei-testlist">${testCandidates.map(m => `<div class="ei-testitem">${mechaImg(m.id, 'ei-testimg')}<div><b>${esc(m.name)}</b><span>${esc(m.year)} · ${esc(m.gen)} 代</span></div></div>`).join('')}</div>`
-      : '<p class="ei-muted ei-emptyline">当前年代暂无测试机配额</p>'}
-        <p class="ei-muted ei-tip">为对应国家提供优质数据，可提高测试机优先分配概率。</p>
-      </section>
-    </div>
-    <section class="ei-panel">
-      <div class="ei-panelhead"><h2 class="ei-panel-title">科技節點</h2><span class="ei-panel-sub">按国家 / 年份排列</span></div>
-      <div class="ei-tech-groups">${nodeRows || emptyState('科技数据尚未载入')}</div>
-    </section>
+  // v3：整页替换为 tech_tree.js（5 国家列 × 世代行、变体折叠、基础机/武器悬浮窗）
+  let treeHtml = '';
+  try { treeHtml = renderTechTree(state, actions); }
+  catch (err) { console.error('[ui] 科技树渲染失败', err); }
+  const html = `<div class="ei-page ei-page--tech">
+    ${treeHtml || '<div class="empty">科技树模块未加载。</div>'}
   </div>`;
-  mount(root, html, {
-    buy(el) {
-      confirmDialog({ title: '采购机体', text: '确认采购该机体？将消耗资金与备件。', okText: '采购' }).then(ok => {
-        if (!ok) return;
-        act(actions, 'buyMecha', el.dataset.id);
-      });
-    },
-    accel(el) { act(actions, 'accelerateTech', el.dataset.id); }
-  });
+  const shell = mount(root, html, {});
+  if (shell) {
+    const tt = shell.querySelector('.tt-root');
+    if (tt) {
+      try { bindTechTree(tt, state, actions); }
+      catch (err) { console.error('[ui] 科技树绑定失败', err); }
+    }
+  }
 }
 
 /* ============================================================
@@ -1511,3 +1605,4 @@ export default {
   renderEventBody,
   showEventById
 };
+

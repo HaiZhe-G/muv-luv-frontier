@@ -4,8 +4,8 @@ import * as U from './core/util.js';
 import { DATA } from './data/index.js';
 
 // 智能体模块用动态导入：缺失时页面仍可打开并提示
-let Campaign = {}, Training = {}, Base = {}, Tech = {}, Mecha = {}, Battle = {};
-let Screens = {}, Modals = {}, BattleUI = {};
+let Campaign = {}, Training = {}, Base = {}, Tech = {}, Mecha = {}, Battle = {}, Board = {};
+let Screens = {}, Modals = {}, BattleUI = {}, TraitTip = {};
 
 const app = {
   state: null,
@@ -24,8 +24,10 @@ async function loadModules() {
     ['sim/tech.js', m => Tech = m],
     ['sim/mecha.js', m => Mecha = m],
     ['sim/battle.js', m => Battle = m],
+    ['sim/board.js', m => Board = m],
     ['ui/screens.js', m => Screens = m],
     ['ui/modals.js', m => Modals = m],
+    ['ui/trait_tip.js', m => TraitTip = m],
     ['ui/battle.js', m => BattleUI = m]
   ];
   for (const [path, set] of tries) {
@@ -109,6 +111,10 @@ const actions = {
   toast,
   setTab(tab) { app.tab = tab; renderTabs(); renderScreen(); },
 
+  // v3：周训练盘（board.js）
+  selectBoardTile,
+  setBoardTeamFocus,
+
   advanceWeek,
   advanceToEvent,
   advanceToEventOrBattle: advanceToEvent,
@@ -175,6 +181,34 @@ function advanceToEvent() {
     if (s.year > 2001) return;
   }
   toast('推进了 52 周，没有遇到事件或战斗');
+}
+
+// ---------- v3：周训练盘 ----------
+// 选格：效果立即生效（成长/资源/训练卡），随后重渲染
+function selectBoardTile(tileId) {
+  const s = app.state;
+  if (!Board || typeof Board.selectTile !== 'function') { toast('训练盘模块未就绪', 'error'); return; }
+  let r;
+  try { r = Board.selectTile(s, tileId); }
+  catch (e) { console.error(e); toast('选择训练格失败：' + e.message, 'error'); return; }
+  if (!r || !r.ok) { toast((r && r.reason) || '无法选择该训练格', 'warn'); return; }
+  const gained = (r.applied || []).slice(0, 3).join('；');
+  toast(`已选择「${r.tile.title}」${gained ? '：' + gained : ''}`, 'success');
+  render();
+  State.saveGame(s);
+}
+// 队伍训练重点：1—3 项，影响训练盘卡池/品质
+function setBoardTeamFocus(list) {
+  const s = app.state;
+  if (!Board || typeof Board.setTeamFocus !== 'function') { toast('训练盘模块未就绪', 'error'); return; }
+  const next = (Array.isArray(list) ? list : []).filter(Boolean).slice(0, 3);
+  let r;
+  try { r = Board.setTeamFocus(s, next); }
+  catch (e) { console.error(e); toast('设置训练重点失败：' + e.message, 'error'); return; }
+  if (!r || !r.ok) { toast((r && r.reason) || '训练重点设置失败', 'warn'); return; }
+  toast('队伍训练重点：' + next.join(' / '), 'info');
+  render();
+  State.saveGame(s);
 }
 
 function confirmBattle(enemy) {
@@ -392,9 +426,12 @@ function chooseFront(frontId) {
 }
 function upgradeFacility(key) {
   const s = app.state;
-  try { Base.upgradeFacility(s, key); } catch (e) { console.error(e); toast('升级失败', 'error'); return; }
+  let r = null;
+  try { r = Base.upgradeFacility(s, key); } catch (e) { console.error(e); toast('升级失败', 'error'); return; }
+  if (!r || !r.ok) { toast((r && r.reason) || '升级失败：条件不足', 'warn'); render(); return; }
   render(); State.saveGame(s);
-  toast('设施升级');
+  const facName = { hangar: '机库', repair: '维修厂', training: '训练场', simulator: '模拟器', medical: '医疗', rnd: '研发', barracks: '宿舍', command: '指挥', supply: '补给库' };
+  toast('设施升级：' + (facName[key] || (r && r.label) || key));
 }
 function accelerateTech(nodeId) {
   const s = app.state;
@@ -563,6 +600,10 @@ async function boot() {
   if (!State.loadGame()) State.saveGame(app.state);
   bindGlobal();
   render();
+  // v3：特性悬浮窗（事件委托 + MutationObserver，挂在 body 上覆盖主屏/弹窗/战斗界面）
+  try {
+    if (TraitTip && typeof TraitTip.attachTraitTips === 'function') TraitTip.attachTraitTips(document.body);
+  } catch (e) { console.warn('[特性提示] 挂载失败', e); }
   if (app.state.battle && !app.state.battle.result) setTimeout(() => openBattleUI(), 500);
   setInterval(() => { try { if (app.state && app.state.battle && !document.getElementById('btn-resume-battle')) renderTopbar(); } catch (e) { /* ignore */ } }, 800);
   window.__GAME__ = { state: app.state, actions, app };

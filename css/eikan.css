@@ -2500,3 +2500,82 @@
 .ei-week.is-battle .ei-week-beta { opacity: .95; }
 /* 桌面端名册随视口高度滚动 */
 .ei-col-roster .ei-roster-list { max-height: calc(100vh - 236px); }
+
+/* ============================================================
+ * v3 接线：评级徽章 / 变体折叠 / 武器悬浮窗容器
+ * ========================================================== */
+.ei-rating {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 0 6px;
+  background: #fff4dd;
+  border: 2px solid var(--ei-ink);
+  border-radius: 3px;
+  box-shadow: 1px 1px 0 var(--ei-ink);
+  font-size: 11px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.ei-rating b { color: var(--ei-orange); font-size: 12px; }
+.ei-rating em { font-style: normal; font-weight: 700; color: var(--ei-ink); }
+.ei-rating--lg { padding: 4px 10px; }
+.ei-rating--lg b { font-size: 24px; }
+.ei-rating--lg em { font-size: 24px; }
+.ei-rating-panel {
+  margin: 4px 0 2px;
+  padding: 7px 8px;
+  background: var(--ei-paper);
+  border: 2px dashed var(--ei-paper-3);
+  border-radius: 4px;
+}
+.ei-rating-panel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ei-rating-panel-label { font-size: 10px; color: var(--ei-ink-3); }
+.ei-rating-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: var(--ei-ink-3);
+}
+.ei-rating-breakdown b { color: var(--ei-ink); font-size: 12px; }
+.ei-roster-rating { margin-left: auto; font-size: 9.5px; color: var(--ei-orange); font-weight: 700; }
+.ei-roster-rating em { font-style: normal; color: var(--ei-ink-2); }
+.ei-trait--score { border-color: var(--ei-blue-2); color: #1b5696; background: #e2efff; }
+.ei-wpn--empty { color: var(--ei-ink-4); border-style: dashed; }
+.ei-board-fac-panel .bd-fpanel { border: 0; box-shadow: none; padding: 0; background: transparent; }
+.ei-base-block { display: flex; flex-direction: column; gap: 4px; }
+.ei-base-block.is-unlocked .ei-techrow { border-color: #8ac99a; }
+.ei-variant-fold { margin: 0 0 0 18px; border-left: 3px solid var(--ei-paper-3); padding-left: 8px; }
+.ei-variant-toggle {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 10.5px;
+  color: var(--ei-ink-2);
+  padding: 2px 4px;
+}
+.ei-variant-toggle::-webkit-details-marker { display: none; }
+.ei-variant-toggle::before { content: "▸ "; color: var(--ei-orange); }
+.ei-variant-fold[open] > .ei-variant-toggle::before { content: "▾ "; }
+.ei-variant-toggle em { font-style: normal; color: var(--ei-ink-3); }
+.ei-variant-list { display: flex; flex-direction: column; gap: 4px; padding: 3px 0 3px 2px; }
+.ei-variant-list .ei-techrow { background: #fffdf6; }
+.ei-variant-none { font-size: 10px; color: var(--ei-ink-4); padding-left: 20px; }
+.ei-slotwrap {
+  overflow: visible;
+  border: 2px solid var(--ei-ink);
+  border-radius: 4px;
+  background: var(--ei-cream-2);
+  padding: 2px;
+}
+.ei-slotwrap .tt-tipwrap { display: inline-flex; }
+.ei-slotwrap td:last-child .tt-tip { left: auto; right: 0; }
+.ei-slotwrap .tt-tip { z-index: 60; }
+.ei-table--slots { min-width: 520px; }
+
+/* 机体详情内武器悬浮窗：右对齐，避免被弹窗右缘裁切 */
+.ei-modal-mecha .ei-slotwrap .tt-tip { left: auto; right: 0; max-width: 300px; }
+.ei-modal-mecha .ei-slotwrap td:last-child .tt-tip { right: 0; }
