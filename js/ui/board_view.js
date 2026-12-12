@@ -1,4 +1,4 @@
-// 周训练盘 UI v4 —— 训练月（4 周 × 7 天 = 28 天）＋训练卡手牌，合并原「年度日历」到月盘
+﻿// 周训练盘 UI v4 —— 训练月（4 周 × 7 天 = 28 天）＋训练卡手牌，合并原「年度日历」到月盘
 // 依据：docs/BOARD_EIKAN_SPEC.md
 //   · 训练卡上的数字 = 推进天数 1—5；出卡后棋子沿 7 天日程前进；每 7 天结算一个游戏周，
 //     4 周（28 天）= 一个训练月后换月（与 campaign 每 4 周一次的月结对齐）。
@@ -443,7 +443,15 @@ function normalizeMonth(raw, model) {
     day: num(raw.day) || model.day,
     currentWeek: num(raw.currentWeek) || model.week,
     progress: num(raw.progress) || round3(dayOfMonth / DAYS_PER_MONTH),
-    weeksData
+    weeksData,
+    futureWeeks: arr(raw.futureWeeks).map(w => ({
+      week: num(w.week),
+      current: false, past: false, pre: false, future: true, futureOfMonth: true,
+      mission: w.mission || null,
+      fixedEvent: w.fixedEvent || null,
+      fixed: !!(w.mission || w.fixedEvent),
+      days: arr(w.days).map((d, i) => normalizeMonthCell(d, i + 1))
+    }))
   };
 }
 
@@ -657,12 +665,14 @@ function wdayHtml(cell, weekInfo) {
     cell.isStart ? 'is-start' : ''
   ].filter(Boolean).join(' ');
   const ico = pre ? '—' : cell.isBattle ? '戰' : cell.isFixedEvent ? '式' : cell.passed ? '済' : cell.isStart ? '始' : '训';
-  const title = pre ? '未进行' : cell.isBattle ? '固定战斗' : cell.isFixedEvent ? '固定事件' : cell.passed ? '已结束' : '训练日';
+  const title = pre ? '未进行' : cell.isBattle ? '固定战斗' : cell.isFixedEvent ? '固定事件' : cell.passed ? '已结束' : (cell.typeName || '训练日');
+  const sub = (!pre && !cell.passed && cell.title && cell.title !== title) ? cell.title : '';
   return `<button type="button" class="${cls}" data-bd-wday="${weekInfo.week}:${cell.day}" role="gridcell"
-      title="W${pad2(weekInfo.week)} DAY${cell.day} · ${esc(cell.title || title)}${cell.fixed ? '（固定大格）' : ''}">
+      title="W${pad2(weekInfo.week)} DAY${cell.day} · ${esc(cell.typeName || '')}${cell.title ? ' · ' + esc(cell.title) : ''}${cell.desc ? ' · ' + esc(cell.desc) : ''}${cell.fixed ? '（固定大格）' : ''}">
     <span class="bd-wday-day">D${cell.day}</span>
     <span class="bd-wday-ico" aria-hidden="true">${ico}</span>
     <span class="bd-wday-t">${esc(title)}</span>
+    ${sub ? `<span class="bd-wday-sub">${esc(sub)}</span>` : ''}
   </button>`;
 }
 
@@ -688,6 +698,19 @@ function weekRowHtml(weekInfo, model) {
   </div>`;
 }
 
+function nextWeeksHtml(m) {
+  const list = arr(m.futureWeeks);
+  if (!list.length) return '';
+  const rows = list.map(w => {
+    const cells = arr(w.days).map(c => wdayHtml(c, w)).join('');
+    return `<div class="bd-nextweek" data-bd-future-week="${w.week}">
+      <div class="bd-nextweek-head"><b>W${pad2(w.week)}</b><em>下周</em>${w.mission ? `<span class="bd-wl-mission bd-wl-mission--${esc(w.mission.grade || 'C')}">${esc(w.mission.grade || 'C')} 级作战</span>` : ''}${w.fixedEvent ? `<span class="bd-wl-event">固定事件 D${w.fixedEvent.day}</span>` : ''}</div>
+      <div class="bd-nextweek-days">${cells}</div>
+    </div>`;
+  }).join('');
+  return `<div class="bd-nextweeks"><div class="bd-nextweeks-head">未来两周日程 <em>到达时生成真实盘；点击格子可预览</em></div>${rows}</div>`;
+}
+
 function monthHtml(model) {
   const m = model.month;
   const rows = m.weeksData.map(w => weekRowHtml(w, model)).join('');
@@ -706,6 +729,7 @@ function monthHtml(model) {
     <div class="bd-month-scroll" tabindex="0" aria-label="训练月日程，可横向滚动">
       <div class="bd-month-grid" role="grid" aria-rowcount="${m.weeks}">${rows}</div>
     </div>
+    ${nextWeeksHtml(m)}
   </section>`;
 }
 
@@ -851,7 +875,7 @@ function tilePreviewHtml(model, day) {
 }
 
 function wdayPreviewHtml(model, week, day) {
-  const w = arr(model.month.weeksData).find(x => num(x.week) === num(week));
+  const w = arr(model.month.weeksData).concat(arr(model.month.futureWeeks)).find(x => num(x.week) === num(week));
   const cell = w && arr(w.days).find(c => num(c.day) === num(day));
   if (!cell) return previewIdleHtml(model);
   const kind = cell.pre || cell.type === 'pre' ? '未进行（战役开始前）'
@@ -1617,3 +1641,5 @@ export const BOARD_VIEW_EXPORTS = Object.freeze([
   'renderBoard', 'bindBoard', 'mountBoard', 'renderBoardFacilityPanel', 'renderBoardMini',
   'boardModel', 'getBoardUiState', 'setBoardDemo'
 ]);
+
+

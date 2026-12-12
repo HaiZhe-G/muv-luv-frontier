@@ -1,4 +1,4 @@
-// 周训练盘 v4 —— 荣冠模式（実況パワフルプロ野球「栄冠ナイン」）适配 + 训练月（4 周 × 7 天 = 28 天）
+﻿// 周训练盘 v4 —— 荣冠模式（実況パワフルプロ野球「栄冠ナイン」）适配 + 训练月（4 周 × 7 天 = 28 天）
 // 依据：docs/BOARD_EIKAN_SPEC.md（正确机制） + docs/SYSTEMS_V3.md §2（仅参考设施联动）
 // 纯逻辑，不碰 DOM。
 //
@@ -537,7 +537,42 @@ function plannedDayCell(state, week, day, ctx) {
   if (ctx.mission && day === ctx.missionDay) {
     cell.fixed = true;
   }
+  // 未来周：用确定性伪随机预测具体日程（不消耗真实 state.rng、不修改 state），
+  // 让玩家能看到下周/下下周的格子类型、标题、效果；到达该周时会重新生成真实盘。
+  if (!ctx.past && !ctx.pre) {
+    try {
+      const probe = Object.assign(Object.create(state), state, {
+        rng: predictSeed(state, week, day),
+        year: num(state.year),
+        week: num(week)
+      });
+      let tile;
+      if (day === 1) {
+        tile = startTile(probe);
+      } else {
+        const pool = tilePool(probe);
+        const type = weightedPick(probe, pool, t => tileWeight(probe, t)) || TILE_TYPE_MAP.get('white');
+        tile = makeTile(probe, type, day);
+      }
+      return Object.assign({}, tile, {
+        week: num(week), current: false, passed: false, pre: false,
+        placeholder: true, planned: true, predicted: true, resolved: false
+      });
+    } catch (err) {
+      // 预测失败时退回占位，不影响真实盘
+    }
+  }
   return cell;
+}
+
+// 预测用确定性种子：不与 state.rng 共享，同一存档同一年/周/日结果稳定
+function predictSeed(state, week, day) {
+  let h = (Number(state && state.seed) || 1) >>> 0;
+  h = Math.imul(h ^ (Number(state && state.year) || 0), 0x9e3779b1) >>> 0;
+  h = Math.imul(h ^ (Number(week) || 0), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (Number(day) || 0), 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return (h >>> 0) || 1;
 }
 
 function missionView(m) {
@@ -595,6 +630,24 @@ export function monthPlan(state) {
       fixed: !!((mission && !past && !pre) || (fixedEvent && !past && !pre))
     });
   }
+  // 下两周（跨训练月）也生成可预测日程，保证玩家总能看到「下周/下下周」的安排
+  const futureWeeks = [];
+  for (let k = 1; k <= 2; k++) {
+    const week = curWeek + k;
+    if (week > 52) break;
+    const abs = absWeekOf(state.year, week);
+    const mission = findMission(week);
+    const fixedEvent = rollFixedEventFor(state, state.year, week);
+    const ctx = { mission, missionDay: BOARD_FIXED_BATTLE_DAY, fixedEvent, past: false, pre: false };
+    const days = [];
+    for (let d = 1; d <= BOARD_TUNING.daysPerWeek; d++) days.push(plannedDayCell(state, week, d, ctx));
+    futureWeeks.push({
+      week, weekOfMonth: null, current: false, past: false, pre: false, future: true,
+      mission: mission ? missionView(mission) : null,
+      fixedEvent: fixedEvent ? { day: fixedEvent.day, id: fixedEvent.event.id, name: fixedEvent.event.name, desc: fixedEvent.event.desc || '' } : null,
+      days, fixed: !!(mission || fixedEvent), futureOfMonth: true
+    });
+  }
   const weekOfMonth = clamp(tm.weekOfMonth, 1, tm.weeks);
   const day = board ? clamp(num(board.day) || 1, 1, BOARD_TUNING.daysPerWeek) : 1;
   const dayOfMonth = pastOrCurrentDay(weekOfMonth, day);
@@ -612,7 +665,8 @@ export function monthPlan(state) {
     currentWeek: curWeek,
     progress: round3(dayOfMonth / tm.days),
     nextWeek: curWeek + 1 <= 52 ? curWeek + 1 : null,
-    weeksData: weeks
+    weeksData: weeks,
+    futureWeeks
   };
 }
 
@@ -1401,3 +1455,5 @@ export function selectTile(state, id) {
     reason: '旧接口 selectTile 已废弃，请用 playCard(state, cardId)'
   };
 }
+
+

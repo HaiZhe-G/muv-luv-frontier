@@ -1,4 +1,4 @@
-/* ============================================================
+﻿/* ============================================================
  * 训练盘 v4 —— 训练月（4 周 × 7 天 = 28 天）+ 手牌 + 预览/结算
  * 设计约束：
  *   · .bd-board 撑满父容器高度（height:100%; min-height:0），内部局部滚动，
@@ -424,6 +424,7 @@
 .bd-wday-day { font-size: 7.5px; color: var(--ei-ink-3); }
 .bd-wday-ico { font-size: 10px; font-weight: 700; line-height: 1.1; }
 .bd-wday-t { font-size: 7px; color: var(--ei-ink-3); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-wday-sub { font-size: 6.5px; color: var(--ei-ink-2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .9; }
 
 /* ---------------- 手牌 ---------------- */
 .bd-hand { flex: 0 0 auto; min-height: 0; }
@@ -1040,3 +1041,17 @@
   .bd-frow-q, .bd-frow-hand { grid-column: 1 / -1; text-align: left; }
   .bd-fpanel-focus-note { display: none; }
 }
+
+
+/* ---------------- 未来两周 ---------------- */
+.bd-nextweeks { margin-top: 4px; border-top: 1px dashed var(--ei-line); padding-top: 3px; }
+.bd-nextweeks-head { display: flex; align-items: baseline; gap: 8px; font-size: 9px; color: var(--ei-ink-2); margin-bottom: 2px; }
+.bd-nextweeks-head em { font-style: normal; color: var(--ei-ink-3); font-size: 8px; }
+.bd-nextweek { display: flex; align-items: stretch; gap: 4px; margin-bottom: 2px; }
+.bd-nextweek-head { flex: 0 0 96px; display: flex; align-items: center; gap: 3px; flex-wrap: wrap; font-size: 8px; color: var(--ei-ink-2); }
+.bd-nextweek-head b { font-size: 9px; color: var(--ei-ink); }
+.bd-nextweek-head em { font-style: normal; font-size: 7px; color: var(--ei-ink-3); }
+.bd-nextweek-days { flex: 1 1 auto; display: grid; grid-template-columns: repeat(7, minmax(0,1fr)); gap: 2px; min-width: 0; }
+.bd-nextweek .bd-wday { min-height: 34px; padding: 2px 2px; }
+.bd-nextweek .bd-wday-t { font-size: 6.5px; }
+.bd-nextweek .bd-wday-sub { font-size: 6px; }
