@@ -1,4 +1,4 @@
-﻿// 应用入口：状态、路由、动作、事件/战斗集成
+// 应用入口：状态、路由、动作、事件/战斗集成
 import * as State from './core/state.js';
 import * as U from './core/util.js';
 import { DATA } from './data/index.js';
@@ -15,6 +15,20 @@ const app = {
 };
 
 const RES_SHORT = { CR: '资金', SUP: '物资', GE: 'G元素', FUEL: '燃料', PART: '备件', DATA: '数据', REP: '声望', POL: '政治' };
+
+// 玩家可见属性数字统一 ×10（设计值 1 → 显示 10，6 → 60，20 → 200）；
+// 只改显示，不改任何内部数值 / 公式 / 进度条比例。
+const STAT_SCALE = 10;
+function dispStat(v) { return Math.round((Number(v) || 0) * STAT_SCALE); }
+function fmtDelta(v, scale = 1) {
+  const n = Number(v) || 0;
+  const s = n < 0 ? '−' : '+';
+  return s + U.fmt(Math.abs(n) * scale);
+}
+function traitNameOf(id) {
+  const t = (DATA.traits || []).find(x => x && x.id === id);
+  return t ? (t.name || id) : (id || '未知特性');
+}
 
 async function loadModules() {
   const tries = [
@@ -61,7 +75,7 @@ function renderTopbar() {
     return `<span class="res" title="${U.resourceLabel(k)}"><span>${RES_SHORT[k]}</span><b${warn} class="mono">${U.fmt(s.resources[k])}</b></span>`;
   }).join('');
   const tg = State.teamGrade(s);
-  app.els.grade.innerHTML = `部队等级 <b>${tg.label}</b> <span class="muted small">(${tg.filled}/9 席 · ${tg.n.toFixed(1)})</span>`;
+  app.els.grade.innerHTML = `部队等级 <b>${tg.label}</b> <span class="muted small">(${tg.filled}/9 席 · 平均 ${dispStat(tg.n).toFixed(0)})</span>`;
   app.els.footStatus.textContent = `第 ${s.stats.weeks} 周 · 战斗 ${s.stats.battles} 场 · 胜 ${s.stats.wins} · 阵亡 ${s.stats.deaths}`;
   const oldResume = document.getElementById('btn-resume-battle');
   if (oldResume) oldResume.remove();
@@ -119,6 +133,7 @@ const actions = {
   advanceWeek,
   advanceToEvent,
   advanceToEventOrBattle: advanceToEvent,
+  showNextQueuedEvent,
   save() {
     const ok = State.saveGame(app.state);
     toast(ok ? '已保存' : '保存失败（浏览器存储不可用）', ok ? 'success' : 'error');
@@ -318,8 +333,9 @@ function showEvent(ev) {
   const id = typeof ev === 'string' ? ev : ev && ev.id;
   const data = (typeof ev === 'object' && ev.title) ? ev : (DATA.events || []).find(e => e.id === id);
   if (!data) return;
-  // 新 UI：视觉小说式事件弹窗（左立绘/场景，右对话框+选项）
+  // 新 UI：视觉小说式事件弹窗（左立绘/场景，右对话框+选项），选择后在同一弹窗展示结果
   if (Screens.openEventModal) { Screens.openEventModal(s, data, actions); return; }
+  // 兜底：Screens 模块缺失时用 modals 直接渲染，且保留结果反馈
   const choices = data.choices || [];
   const body = `<div class="event-text">${esc(data.text || '')}</div>
     <div class="hr"></div>
@@ -328,60 +344,161 @@ function showEvent(ev) {
         <b>${esc(c.text || ('选项 ' + (i + 1)))}</b>
         <div class="small muted">${esc(c.desc || '')}</div>
       </button>`).join('')}</div>`;
-  const doChoice = (i) => {
-    const c = choices[i];
-    if (c && c.effects) applyEffects(c.effects, c);
-    if (data.once) s.flags['ev_' + data.id] = true;
-    log(s, `事件「${data.title}」：${c ? c.text : '继续'}`, 'event');
-    if (Modals.closeModal) Modals.closeModal();
-    render(); State.saveGame(s);
-    if (app.eventQueue.length) { const next = app.eventQueue.shift(); setTimeout(() => showEvent(next), 200); }
-  };
-  if (Modals.openModal) {
-    Modals.openModal(body, { title: data.title || '事件', noFoot: true });
-    setTimeout(() => {
-      document.querySelectorAll('.choice-card').forEach(btn => {
-        btn.addEventListener('click', () => doChoice(Number(btn.dataset.choice)));
-      });
-    }, 0);
-  } else {
-    // 兜底：直接选第一个
-    doChoice(0);
+  if (!Modals.openModal) {
+    // 最后兜底：直接结算第一个选项，并把结果用 toast 展示
+    const r = chooseEvent(data.id, 0, { keepOpen: true });
+    if (r && r.changes && r.changes.length) toast(`事件「${data.title}」：${r.changes.slice(0, 3).join('；')}`, 'success');
+    return;
   }
+  const overlay = Modals.openModal(body, { title: data.title || '事件', noFoot: true });
+  const finish = () => {
+    if (Modals.closeModal) Modals.closeModal();
+    showNextQueuedEvent();
+  };
+  const doChoice = (i) => {
+    const r = chooseEvent(data.id, i, { keepOpen: true });
+    if (!r || r.ok === false) return;
+    const dialog = overlay.querySelector('.event-choices');
+    const box = overlay.querySelector('.modal-body') || overlay.querySelector('.sc-modal-body') || overlay;
+    if (box) {
+      box.innerHTML = `${renderChoiceResultHtml(r)}
+        <div class="row" style="justify-content:flex-end;margin-top:10px">
+          <button type="button" class="btn btn-primary" data-result-continue="1">${r.hasNext ? '继续（下一个事件）' : '确定'}</button>
+        </div>`;
+      box.querySelector('[data-result-continue]')?.addEventListener('click', finish);
+    } else finish();
+  };
+  setTimeout(() => {
+    (overlay || document).querySelectorAll('.choice-card').forEach(btn => {
+      btn.addEventListener('click', () => doChoice(Number(btn.dataset.choice)));
+    });
+  }, 0);
 }
 
-function chooseEvent(eventId, choiceIndex) {
+// 事件选择结果 HTML（供 app 兜底 / 其他模块复用）
+function renderChoiceResultHtml(r) {
+  const changes = (r && r.changes) || [];
+  return `<div class="event-result">
+    <div class="event-result-head">选择结果</div>
+    <p class="event-result-choice">你选择了「<b>${esc(r.choiceText || '继续')}</b>」</p>
+    ${changes.length
+      ? `<ul class="event-result-changes">${changes.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`
+      : '<p class="muted small">没有立即变化，但部队记录了这次决定。</p>'}
+    <p class="event-result-log muted small">日志：${esc(r.logText || '')}</p>
+  </div>`;
+}
+
+function showNextQueuedEvent() {
+  if (!app.eventQueue.length) return false;
+  const ev = app.eventQueue.shift();
+  showEvent(ev);
+  return true;
+}
+
+/** 选择事件选项：结算并返回结构化结果（供 screens.js 在弹窗内展示反馈）。
+ *  opts.keepOpen=true 时不关闭弹窗，由 UI 负责展示结果后再决定何时关闭。 */
+function chooseEvent(eventId, choiceIndex, opts = {}) {
   const s = app.state;
   const ev = (DATA.events || []).find(e => e.id === eventId);
-  if (!ev) return;
+  if (!ev) return { ok: false, reason: '事件数据缺失：' + eventId };
   const c = (ev.choices || [])[choiceIndex];
-  if (c && c.effects) applyEffects(c.effects, c);
+  const changes = (c && c.effects) ? applyEffects(c.effects, c) : [];
   if (ev.once) s.flags['ev_' + ev.id] = true;
-  log(s, `事件「${ev.title}」：${c ? c.text : '继续'}`, 'event');
-  if (Modals.closeModal) Modals.closeModal();
-  render(); State.saveGame(s);
-  if (app.eventQueue.length) { const next = app.eventQueue.shift(); setTimeout(() => showEvent(next), 200); }
+  const logText = `事件「${ev.title}」：${c ? (c.text || '继续') : '继续'}`;
+  log(s, logText, 'event');
+  render();
+  State.saveGame(s);
+  const result = {
+    ok: true, kind: 'event',
+    eventId, eventTitle: ev.title || '事件',
+    choiceIndex,
+    choiceText: c ? (c.text || '继续') : '继续',
+    changes,
+    logText,
+    hasNext: app.eventQueue.length > 0
+  };
+  if (opts.keepOpen !== true) {
+    if (Modals.closeModal) Modals.closeModal();
+    if (app.eventQueue.length) { const next = app.eventQueue.shift(); setTimeout(() => showEvent(next), 200); }
+  }
+  return result;
 }
 
-function applyEffects(effects, choice) {  const s = app.state;
-  const targetPilot = (list) => list && list.length ? list[Math.floor(Math.random() * list.length)] : null;
+/** 应用事件效果，返回“玩家可读的变化列表”（资源 / 属性 / 特性 / 状态 / 日志）。
+ *  属性类显示值统一 ×10，内部数值与公式不变。 */
+function applyEffects(effects, choice) {
+  const s = app.state;
+  const lines = [];
+  const targetPilot = (list) => (list && list.length ? list[Math.floor(Math.random() * list.length)] : null);
   const active = s.pilots.filter(p => p.status === 'active');
+  const targets = ef => (ef && ef.target === 'all' ? active.slice() : [targetPilot(active)].filter(Boolean));
   for (const ef of effects || []) {
     if (!ef) continue;
     switch (ef.type) {
-      case 'res': State.addRes(s, ef.key, ef.value); break;
-      case 'data': s.tech.dataByNation[ef.nation] = (s.tech.dataByNation[ef.nation] || 0) + (ef.value || 0); break;
-      case 'stress': (ef.target === 'all' ? active : [targetPilot(active)]).forEach(p => p && (p.stress = U.clamp(p.stress + ef.value, 0, 100))); break;
-      case 'fatigue': (ef.target === 'all' ? active : [targetPilot(active)]).forEach(p => p && (p.fatigue = U.clamp(p.fatigue + ef.value, 0, 100))); break;
-      case 'stat': (ef.target === 'all' ? active : [targetPilot(active)]).forEach(p => p && (p.stats[ef.stat] = U.clamp(p.stats[ef.stat] + ef.value, 0, 20))); break;
-      case 'injury': { const p = targetPilot(active); if (p) { p.injuryWeeks = Math.max(p.injuryWeeks || 0, ef.value || 1); p.status = 'injured'; } break; }
-      case 'trait': { const p = targetPilot(active); if (p) p.personal.push(ef.id); break; }
-      case 'flag': s.flags[ef.key] = ef.value; break;
-      case 'repair': s.units.forEach(u => { u.hp = Math.min(u.maxHp, u.hp + (ef.value || 0)); }); break;
+      case 'res': {
+        if (!(ef.key in s.resources)) s.resources[ef.key] = 0;
+        const before = Number(s.resources[ef.key]) || 0;
+        State.addRes(s, ef.key, ef.value);
+        const after = Number(s.resources[ef.key]) || 0;
+        lines.push(`${U.resourceLabel(ef.key)} ${fmtDelta(ef.value)}（${U.fmt(before)} → ${U.fmt(after)}）`);
+        break;
+      }
+      case 'data': {
+        const before = Number(s.tech.dataByNation[ef.nation]) || 0;
+        s.tech.dataByNation[ef.nation] = before + (Number(ef.value) || 0);
+        lines.push(`${ef.nation} 数据分析 ${fmtDelta(ef.value)}（${U.fmt(before)} → ${U.fmt(s.tech.dataByNation[ef.nation])}）`);
+        break;
+      }
+      case 'stress':
+        targets(ef).forEach(p => {
+          const before = Math.round(Number(p.stress) || 0);
+          p.stress = U.clamp(before + (Number(ef.value) || 0), 0, 100);
+          const diff = Math.round(p.stress) - before;
+          if (diff !== 0) lines.push(`${p.name || '机师'} 压力 ${fmtDelta(diff)}（${before} → ${Math.round(p.stress)}）`);
+        });
+        break;
+      case 'fatigue':
+        targets(ef).forEach(p => {
+          const before = Math.round(Number(p.fatigue) || 0);
+          p.fatigue = U.clamp(before + (Number(ef.value) || 0), 0, 100);
+          const diff = Math.round(p.fatigue) - before;
+          if (diff !== 0) lines.push(`${p.name || '机师'} 疲劳 ${fmtDelta(diff)}（${before} → ${Math.round(p.fatigue)}）`);
+        });
+        break;
+      case 'stat':
+        targets(ef).forEach(p => {
+          const before = Number(p.stats[ef.stat]) || 0;
+          p.stats[ef.stat] = U.clamp(before + (Number(ef.value) || 0), 0, 20);
+          const diff = p.stats[ef.stat] - before;
+          if (diff !== 0) lines.push(`${p.name || '机师'} ${U.statLabel(ef.stat)} ${fmtDelta(diff, STAT_SCALE)}（${dispStat(before)} → ${dispStat(p.stats[ef.stat])}）`);
+        });
+        break;
+      case 'injury': {
+        const p = targetPilot(active);
+        if (p) { p.injuryWeeks = Math.max(p.injuryWeeks || 0, ef.value || 1); p.status = 'injured'; lines.push(`${p.name || '机师'} 负伤 ${p.injuryWeeks} 周`); }
+        break;
+      }
+      case 'trait': {
+        const p = targetPilot(active);
+        if (p) { p.personal.push(ef.id); lines.push(`${p.name || '机师'} 获得个人特性「${traitNameOf(ef.id)}」`); }
+        break;
+      }
+      case 'flag':
+        s.flags[ef.key] = ef.value;
+        lines.push(`剧情标记已记录（${ef.key}）`);
+        break;
+      case 'repair': {
+        let healed = 0;
+        s.units.forEach(u => { const before = Number(u.hp) || 0; u.hp = Math.min(u.maxHp, before + (Number(ef.value) || 0)); healed += u.hp - before; });
+        lines.push(`全队机体 HP +${U.fmt(healed)}`);
+        break;
+      }
       default: break;
     }
   }
+  return lines;
 }
+
 
 // ---------- 机师/机体/基地/战线/科技动作 ----------
 function setPilotFocus(pilotId, stats) {
@@ -583,18 +700,26 @@ function endCampaign() {
 }
 
 // ---------- 启动 ----------
+// 全局绑定：全部容错，HTML 中缺失的元素不再导致空引用。
 function bindGlobal() {
-  document.getElementById('btn-advance').addEventListener('click', advanceWeek);
-  document.getElementById('btn-advance-event').addEventListener('click', advanceToEvent);
-  document.getElementById('btn-save').addEventListener('click', () => actions.save());
-  document.getElementById('btn-menu').addEventListener('click', openMenu);
-  document.getElementById('tabs').addEventListener('click', (e) => {
-    const btn = e.target.closest('.tab');
-    if (btn) actions.setTab(btn.dataset.tab);
-  });
+  const bindClick = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', fn);
+  };
+  // 「推进一周 / 到事件·战斗」按钮已移除：推进由周训练盘（训练卡）承担。
+  // advanceWeek / advanceToEvent 仍保留在 actions 上，供训练盘 / 战役模块内部使用。
+  bindClick('btn-save', () => actions.save());
+  bindClick('btn-menu', openMenu);
+  const tabs = document.getElementById('tabs');
+  if (tabs) {
+    tabs.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.tab') : null;
+      if (btn && btn.dataset.tab) actions.setTab(btn.dataset.tab);
+    });
+  }
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && Modals.closeModal) Modals.closeModal();
-    if (e.key === ' ' && !e.target.closest('button,input,textarea,select')) { e.preventDefault(); advanceWeek(); }
+    // 空格键不再推进一周（避免误触，训练盘是唯一推进手段）；保留给按钮/输入框原生行为。
   });
 }
 

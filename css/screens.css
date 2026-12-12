@@ -1,197 +1,555 @@
 /* ============================================================
  * css/screens.css —— 页面布局与响应式（栄冠ナイン UI）
- * 外观（颜色 / 边框 / 阴影）在 eikan.css；本文件只负责排版与断点。
+ * v4：视口内固定布局。body / #screen 不再整页纵向滚动；
+ *     每个页签 = 固定页头 + 一个（或多个）局部滚动面板；
+ *     1440×900 一屏可读完，480 宽只允许面板内部滚动、页面不横向溢出。
+ * 外观（颜色 / 边框 / 阴影）在 eikan.css；本文件负责排版、滚动分区、图片容器与断点。
+ * 本文件在 eikan.css 之后加载，同时承担部分 v4 外观修正（图片不拉伸/不糊、属性数字等）。
  * ========================================================== */
 
-/* ---------- 页面通用 ---------- */
-#screen { min-height: 420px; }
-.ei-page { width: 100%; }
-.ei-page > .ei-panel:first-child { margin-top: 0; }
-
-/* ---------- 概况：三栏 ---------- */
-.ei-overview-grid {
-  display: grid;
-  grid-template-columns: 296px minmax(0, 1fr) 330px;
-  gap: 14px;
-  align-items: start;
-}
-.ei-col-roster,
-.ei-col-intel {
+/* ============================================================
+ * 0. 视口固定骨架
+ * ========================================================== */
+html { height: 100%; }
+body {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;            /* 页面本身永不整页滚动 */
   display: flex;
   flex-direction: column;
-  gap: 0;
+  /* 立绘 / 机体 / 场景都是手绘素材，禁用像素化重采样（style.css 的 pixelated 只适用于纯像素图） */
+  image-rendering: auto;
+}
+#topbar { position: relative; flex: 0 0 auto; }
+/* 顶栏下沿的虚线装饰伪元素改为跟随顶栏定位，避免它在 static 定位下跑到视口底部、撑出 7px 的页面滚动 */
+#topbar::after { bottom: -7px; }
+#foot { flex: 0 0 auto; }
+#screen {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  max-height: none;
+  overflow: hidden;            /* 主屏自己不吃整页滚动，内容交给页内面板 */
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 8px 14px 10px;
+}
+#tabs.commandbar {
+  position: static;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 7px 14px;
+}
+#tabs .tab-group { flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; }
+#tabs .cmd-hint {
+  flex: 1 1 auto;
   min-width: 0;
-  position: sticky;
-  top: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: rgba(255, 250, 240, .72);
 }
-.ei-col-intel { position: static; }
-.ei-col-roster .ei-panel { position: sticky; top: 12px; }
-.ei-col-cal { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+#tabs .cmd-hint b { color: var(--ei-orange-2); }
 
-.ei-cal { grid-template-columns: repeat(12, minmax(0, 1fr)); }
-
-/* ---------- 机师网格 ---------- */
-.ei-pilots-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(276px, 1fr));
-  gap: 14px;
+/* 每个页签页面：100% 高度 + 固定页头 + 局部滚动内容区 */
+.ei-page {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--ei-ink);
 }
+.ei-page > * { flex: 0 0 auto; }
+.ei-page > .ei-page-body { flex: 1 1 auto; min-height: 0; }
 
-/* ---------- 机体网格 ---------- */
-.ei-mecha-grid {
+.ei-pagehead {
+  align-items: center;
+  gap: 10px;
+  padding: 0 2px 8px;
+  margin-bottom: 8px;
+}
+.ei-title { font-size: 20px; line-height: 1.15; }
+.ei-titlejp { font-size: 9px; letter-spacing: 2px; }
+.ei-sub { font-size: 11px; line-height: 1.4; margin-top: 2px; }
+.ei-head-actions { padding-bottom: 0; gap: 6px; }
+
+.ei-page-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  overscroll-behavior: contain;
+}
+.ei-filterbar { margin: 0 0 8px; }
+.ei-page > .ei-filterbar { flex: 0 0 auto; }
+
+/* 两栏/多栏页面：每个面板自己滚动，页面不再出现整页滚动条 */
+.ei-page-body.ei-split {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
   gap: 12px;
+  overflow: hidden;
 }
-
-/* ---------- 编成 ---------- */
-.ei-seat-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+.ei-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
-.ei-seat-grid--reserve { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.ei-unitgrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 8px;
-}
-
-/* ---------- 基地 ---------- */
-.ei-base-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr);
-  gap: 14px;
-  align-items: start;
-  margin-bottom: 14px;
-}
-.ei-facgrid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-/* ---------- 战线 ---------- */
-.ei-front-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-/* ---------- 科技 ---------- */
-.ei-tech-top {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 14px;
-  margin-bottom: 14px;
-}
-
-/* ---------- 详情弹窗 ---------- */
-.ei-detail { grid-template-columns: 248px minmax(0, 1fr); }
-
-/* ---------- 响应式 ---------- */
-@media (max-width: 1280px) {
-  .ei-overview-grid { grid-template-columns: 270px minmax(0, 1fr) 300px; }
-  .ei-cal { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; }
-  .ei-cal-weeks { padding: 3px; gap: 2px; }
-  .ei-week { min-height: 30px; }
-}
-
-@media (max-width: 1120px) {
-  .ei-overview-grid { grid-template-columns: 274px minmax(0, 1fr); }
-  .ei-col-roster { position: static; }
-  .ei-col-roster .ei-panel { position: static; max-height: 540px; }
-  .ei-col-intel { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .ei-col-intel .ei-intel-card + .ei-intel-card { margin-top: 0; }
-  .ei-col-intel .ei-intel-card:last-child { grid-column: 1 / -1; }
-  .ei-facgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ei-base-grid { grid-template-columns: 1fr; }
-  .ei-tech-top { grid-template-columns: 1fr; }
-}
-
-@media (max-width: 900px) {
-  .ei-cal { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .ei-pilots-grid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
-  .ei-seat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ei-front-grid { grid-template-columns: 1fr; }
-  .ei-front-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ei-detail { grid-template-columns: 1fr; }
-  .ei-detail-left { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
-  .ei-portrait-xl { flex: 0 0 150px; width: 150px; height: 196px; aspect-ratio: auto; }
-  .ei-detail-name, .ei-detail-badges, .ei-detail-assign { flex: 1 1 100%; }
-  .ei-mecha-stage { flex: 0 0 170px; width: 170px; height: 200px; }
-  .ei-title { font-size: 21px; }
-  .ei-vn-modal { grid-template-columns: 240px minmax(0, 1fr); }
-}
-
-@media (max-width: 760px) {
-  .ei-overview-grid { grid-template-columns: 1fr; }
-  .ei-col-intel { grid-template-columns: 1fr; }
-  .ei-col-intel .ei-intel-card:last-child { grid-column: auto; }
-  .ei-weeknow { flex-direction: column; align-items: flex-start; }
-  .ei-weeknow-right { width: 100%; }
-  .ei-weeknow-right .btn { flex: 1 1 auto; }
-  .ei-facgrid { grid-template-columns: 1fr; }
-  .ei-visual-less .ei-cal { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .ei-logline { grid-template-columns: 78px 66px minmax(0, 1fr); gap: 6px; }
-  .ei-traits9 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sc-overlay { padding: 10px; }
-  .sc-overlay--wide .sc-modal { max-width: 100%; }
-  .sc-modal--vn .sc-modal-body { overflow-y: auto; }
-  .ei-vn-modal { grid-template-columns: 1fr; min-height: 0; max-height: none; }
-  .ei-vn-stage { min-height: 170px; max-height: 210px; border-right: 0; border-bottom: 3px solid var(--ei-ink); }
-  .ei-vn-dialog { max-height: none; }
-  .sc-modal-foot { flex-wrap: wrap; }
-  .sc-modal-foot .btn { flex: 1 1 auto; }
-}
-
-@media (max-width: 560px) {
-  .ei-pagehead { align-items: flex-start; }
-  .ei-title { font-size: 18px; }
-  .ei-titlejp { font-size: 9px; letter-spacing: 2px; }
-  .ei-sub { font-size: 11px; }
-  .ei-cal { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .ei-pilots-grid { grid-template-columns: 1fr; }
-  .ei-mecha-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
-  .ei-mecha-art { height: 150px; }
-  .ei-seat-grid, .ei-seat-grid--reserve { grid-template-columns: 1fr; }
-  .ei-unitgrid { grid-template-columns: 1fr; }
-  .ei-front-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ei-pstats { gap: 3px; }
-  .ei-pilot-focus { font-size: 10px; }
-  .ei-flow { grid-template-columns: 1fr; }
-  .ei-logline { grid-template-columns: 1fr; gap: 1px; }
-  .ei-logtime { display: none; }
-  .ei-logtype { justify-self: start; }
-  .ei-traits9 { grid-template-columns: 1fr; }
-  .ei-portrait-xl { flex: 1 1 100%; width: 100%; max-height: 230px; aspect-ratio: auto; }
-  .ei-portrait-xl .ei-avatar img { object-position: center 12%; }
-  .ei-mecha-stage { flex: 1 1 100%; width: 100%; height: 170px; }
-  .ei-mechstats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ei-testlist { grid-template-columns: 1fr; }
-  .ei-pending li { flex-wrap: wrap; }
-  .ei-vn-stage { min-height: 150px; }
-  .ei-vn-text { font-size: 13px; padding: 8px 10px; }
-  #toast-root { bottom: 148px; }
+.ei-pane > .ei-panelhead { flex: 0 0 auto; }
+.ei-pane-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  overscroll-behavior: contain;
 }
 
 /* ============================================================
- * v3 接线：训练盘 / 科技树 / 评级 / 变体（布局与响应式）
+ * 1. 概况：周训练盘主视图
  * ========================================================== */
-.ei-board-wrap { width: 100%; margin: 0 0 14px; }
-.ei-page--tech { max-width: none; }
-.ei-recruit-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.ei-table--slots { min-width: 520px; }
-@media (max-width: 760px) {
-  .ei-base-block .ei-techrow-main { min-width: 0; }
-  .ei-variant-fold { margin-left: 8px; }
-  .ei-rating { font-size: 10px; padding: 0 4px; margin-left: 4px; }
-  .ei-rating b { font-size: 10.5px; }
-  .ei-rating--lg b, .ei-rating--lg em { font-size: 19px; }
-  .ei-table--slots { min-width: 440px; }
+.ei-page--overview { overflow: hidden; }
+.ei-overview-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 12px;
 }
+.ei-board-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  width: 100%;
+}
+.ei-board-wrap > .bd-board {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+.ei-board-fallback { align-self: stretch; width: 100%; }
+
+/* ============================================================
+ * 2. 机师页
+ * ========================================================== */
+.ei-pilots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+  align-content: start;
+}
+.ei-pilot-card { cursor: pointer; }
+.ei-pilot-top { display: flex; gap: 9px; padding: 9px 9px 0; min-width: 0; }
+.ei-pilot-head { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ei-pilot-portrait {
+  position: relative;
+  flex: 0 0 104px;
+  width: 104px;
+  height: 104px;
+  border: 2px solid var(--ei-ink);
+  border-radius: 4px;
+  background:
+    radial-gradient(circle at 50% 28%, rgba(255, 255, 255, .92), rgba(232, 220, 189, .9) 72%),
+    repeating-linear-gradient(45deg, rgba(42, 33, 24, .045) 0 6px, transparent 6px 12px);
+  overflow: hidden;
+}
+.ei-pilot-portrait .ei-avatar--lg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  background: transparent;
+}
+.ei-pilot-portrait .ei-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;       /* 竖图/方图都完整显示，不拉伸、不裁头 */
+  object-position: center top;
+  image-rendering: auto;
+}
+.ei-pilot-portrait .ei-badge { position: absolute; top: 4px; right: 4px; z-index: 2; }
+.ei-pilot-name { font-size: 15px; line-height: 1.25; }
+.ei-pilot-meta { font-size: 10.5px; }
+.ei-pilot-cond { display: flex; flex-direction: row; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; }
+.ei-pilot-cond .ei-cond { gap: 3px; font-size: 10px; }
+.ei-pilot-cond .ei-cond em { flex: 0 0 auto; }
+.ei-pilot-cond .ei-cond b { flex: 0 0 auto; }
+.ei-pilot-focus { margin-top: 3px; padding-top: 3px; font-size: 10px; }
+.ei-pilot-card .ei-pstats {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+  margin: 8px 9px 9px;
+  padding: 5px 4px;
+}
+.ei-pilot-card .ei-pstat-k { font-size: 8px; }
+.ei-pilot-card .ei-pstat-bar { width: 7px; height: 20px; }
+.ei-pilot-card .ei-pstat b { font-size: 10px; }
+
+/* ============================================================
+ * 3. 机体页：左配属 + 右科技（两栏各自滚动）
+ * ========================================================== */
+.ei-page-body.ei-split--mecha { grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); }
+.ei-mecha-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 10px; align-content: start; }
+.ei-mecha-card { display: grid; grid-template-columns: 92px minmax(0, 1fr); min-height: 132px; }
+.ei-mecha-art {
+  height: 100%;
+  min-height: 128px;
+  padding: 5px;
+  border-bottom: 0;
+  border-right: 3px solid var(--ei-ink);
+}
+.ei-mecha-art .ei-mecha-img { object-fit: contain; object-position: center center; image-rendering: auto; }
+.ei-mecha-body { padding: 7px 9px; min-width: 0; }
+.ei-mecha-name { font-size: 13.5px; }
+.ei-mecha-meta { font-size: 10px; line-height: 1.45; }
+.ei-mecha-hp { margin: 5px 0 4px; }
+.ei-mecha-foot { margin-top: 5px; padding-top: 4px; }
+.ei-mecha-actions { display: flex; justify-content: flex-end; margin-top: 5px; }
+.ei-mecha-actions .btn { padding: 2px 7px; font-size: 10.5px; }
+.ei-tech-groups { gap: 6px; }
+.ei-base-block { min-width: 0; }
+
+/* ============================================================
+ * 4. 编成页：左席位 + 右可用单位
+ * ========================================================== */
+.ei-page-body.ei-split--formation { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.ei-seat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.ei-seat-grid--reserve { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ei-seat { min-height: 0; padding: 5px 7px; }
+.ei-seat-main { gap: 6px; }
+.ei-seat-pilot { font-size: 12px; }
+.ei-seat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.ei-seat-actions .btn { padding: 2px 6px; font-size: 10.5px; }
+.ei-seat-stats { margin-top: 4px; }
+.ei-seat.is-selected { box-shadow: 0 0 0 3px var(--ei-orange), var(--ei-shadow-sm); }
+.ei-seat.is-repair .ei-seat-mech { color: #a04b0e; }
+.ei-unitgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 8px; align-content: start; }
+.ei-unitcard { gap: 4px; }
+.ei-unitcard-foot { flex-wrap: wrap; }
+.ei-unitcard-actions { display: inline-flex; gap: 4px; margin-left: auto; }
+.ei-unitcard-actions .btn { padding: 2px 7px; font-size: 10.5px; }
+.ei-statline {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px 4px;
+  background: var(--ei-paper);
+  border: 1.5px solid var(--ei-paper-3);
+  border-radius: 3px;
+}
+.ei-statline-cell { display: flex; flex-direction: column; align-items: center; line-height: 1.1; min-width: 0; }
+.ei-statline-cell em { font-style: normal; font-size: 7.5px; color: var(--ei-ink-3); letter-spacing: -0.2px; }
+.ei-statline-cell b { font-size: 10px; font-variant-numeric: tabular-nums; }
+.ei-statline--unit .ei-statline-cell b { font-size: 10.5px; }
+
+/* ============================================================
+ * 5. 基地页：上两栏 + 下方设施（各自滚动）
+ * ========================================================== */
+.ei-page-body.ei-split--base {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, .82fr) minmax(0, 1.18fr);
+}
+.ei-split--base .ei-pane--wide { grid-column: 1 / -1; }
+.ei-facgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.ei-board-fac-panel { margin-top: 10px; }
+
+/* ============================================================
+ * 6. 战线页
+ * ========================================================== */
+.ei-front-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-content: start; }
+.ei-front-card { padding: 8px 10px; gap: 5px; }
+.ei-front-desc { font-size: 11px; line-height: 1.55; }
+.ei-front-stats { padding: 4px 6px; gap: 3px 7px; }
+.ei-front-summary { margin-bottom: 10px; }
+
+/* ============================================================
+ * 7. 科技页：整页交给科技树，自身滚动
+ * ========================================================== */
+.ei-page--tech .ei-tech-body { overflow: hidden; display: flex; }
+.ei-page--tech .tt-root { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; width: 100%; }
+.ei-page--tech .tt-head { flex: 0 0 auto; padding-bottom: 8px; margin-bottom: 8px; }
+.ei-page--tech .tt-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.ei-page--tech .tt-foot { flex: 0 0 auto; }
+.ei-page--tech .tt-card-art img { image-rendering: auto; }   /* 覆盖 tech_tree.css 的 pixelated，避免糊 */
+.ei-page--tech .tt-card-art { width: 54px; height: 54px; }
+.ei-page--tech .tt-card-art img { object-fit: contain; object-position: center bottom; }
+
+/* ============================================================
+ * 8. 日志页
+ * ========================================================== */
+.ei-page--log .ei-log-body { display: flex; overflow: hidden; }
+.ei-logbox { flex: 1 1 auto; max-height: none; overflow-y: auto; }
+
+/* ============================================================
+ * 9. 图片容器：不拉伸 / 不裁头 / 不糊
+ * ========================================================== */
+img { image-rendering: auto; }
+.ei-avatar img { object-fit: cover; object-position: center top; image-rendering: auto; }
+.ei-avatar--xs, .ei-avatar--sm { aspect-ratio: 1 / 1; }
+.ei-portrait-xl .ei-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;       /* 方形头像完整放入 4:4.6 竖框，不裁头 */
+  object-position: center top;
+}
+.ei-mecha-stage-img { object-fit: contain; object-position: center bottom; image-rendering: auto; }
+.ei-techrow-img { object-fit: contain; object-position: center center; image-rendering: auto; }
+.ei-mecha-stage { border: 3px solid var(--ei-ink); }
+.ei-week-beta { image-rendering: auto; }
+
+/* ============================================================
+ * 10. 属性数字（×10 显示）与说明
+ * ========================================================== */
+.ei-strow-v { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
+.ei-strow-v b { font-size: 14px; font-variant-numeric: tabular-nums; }
+.ei-strow-v em { font-style: normal; font-size: 9px; color: var(--ei-ink-3); }
+.ei-strow-v i { font-style: normal; font-size: 9px; color: var(--ei-ink-3); font-weight: 400; }
+.ei-traitrow-v { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.ei-traitrow-v b { font-size: 13px; font-variant-numeric: tabular-nums; }
+.ei-traitrow-v .ei-grade { font-size: 11px; }
+
+/* ============================================================
+ * 11. 事件选择结果（弹窗内反馈）
+ * ========================================================== */
+.ei-vn-result { gap: 8px; }
+.ei-vn-result-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  background: var(--ei-green);
+  color: var(--ei-cream-2);
+  border: 2px solid var(--ei-ink);
+  border-radius: 4px;
+  box-shadow: var(--ei-shadow-sm);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.ei-vn-result-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  background: var(--ei-cream-2);
+  color: var(--ei-green);
+  border: 2px solid var(--ei-ink);
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+}
+.ei-vn-result-choice {
+  padding: 8px 10px;
+  background: var(--ei-cream-2);
+  border: 2px solid var(--ei-ink);
+  border-radius: 4px;
+  box-shadow: var(--ei-shadow-sm);
+  font-size: 14px;
+}
+.ei-vn-result-choice b { color: #8a4a0c; }
+.ei-vn-result-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  background: var(--ei-paper);
+  border: 2px dashed var(--ei-paper-3);
+  border-radius: 4px;
+}
+.ei-vn-result-changes li {
+  position: relative;
+  padding-left: 15px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ei-ink);
+}
+.ei-vn-result-changes li::before {
+  content: "▸";
+  position: absolute;
+  left: 2px;
+  color: var(--ei-orange);
+  font-size: 10px;
+  top: 2px;
+}
+.ei-vn-result-none { font-size: 12px; color: var(--ei-ink-3); }
+.ei-vn-result-log {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 9px;
+  background: rgba(232, 220, 189, .55);
+  border-left: 4px solid var(--ei-blue);
+  border-radius: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.ei-vn-result-log span { flex: 0 0 auto; }
+.ei-vn-result .ei-vn-actions { margin-top: 2px; }
+.ei-vn-choice.is-picked { opacity: .45; }
+
+/* app.js 兜底事件结果（非 vn 弹窗时） */
+.event-result { display: flex; flex-direction: column; gap: 8px; }
+.event-result-head { font-weight: 700; letter-spacing: 1px; }
+.event-result-changes { display: flex; flex-direction: column; gap: 3px; }
+.event-result-choice b { color: #8a4a0c; }
+
+/* ============================================================
+ * 12. 响应式
+ * ========================================================== */
+@media (max-width: 1280px) {
+  .ei-front-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ei-pilots-grid { grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); }
+}
+
+/* 窄屏：所有分栏页面改为单列，内容区统一局部滚动 */
+@media (max-width: 1024px) {
+  .ei-page-body.ei-split {
+    display: block;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .ei-page-body.ei-split > .ei-pane { height: auto; margin-bottom: 12px; overflow: visible; }
+  .ei-page-body.ei-split > .ei-pane:last-child { margin-bottom: 0; }
+  .ei-pane-scroll { overflow: visible; max-height: none; padding-right: 0; }
+  .ei-page-body.ei-split--base { display: block; }
+  .ei-front-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ei-mecha-grid { grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); }
+  #tabs .cmd-hint { display: none; }
+}
+
+@media (max-width: 900px) {
+  #topbar { gap: 7px; padding: 6px 10px; }
+  .brand-text { font-size: 13.5px; }
+  #screen { padding: 7px 10px 8px; }
+  .ei-pagehead { flex-wrap: wrap; gap: 6px; }
+  .ei-title { font-size: 18px; }
+  .ei-pagehead .ei-head-actions { width: 100%; justify-content: flex-end; }
+  .ei-pilots-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+  .ei-mecha-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+  .ei-facgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ei-pane--seats .ei-seat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #tabs.commandbar { flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+  #tabs .tab-group {
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    justify-content: stretch;
+  }
+  #tabs .tab { min-width: 0; padding: 5px 4px; font-size: 12px; }
+  .ei-page--tech .tt-head { gap: 6px 12px; }
+}
+
 @media (max-width: 560px) {
-  .ei-slotwrap { overflow-x: auto; }
+  #screen { padding: 6px 8px 8px; }
+  .brand-text { display: none; }
+  .brand-mark { width: 26px; height: 26px; }
+  .top-resources { gap: 3px; }
+  .top-resources .res { padding: 1px 4px; font-size: 9.5px; }
+  .top-resources .res b { font-size: 10.5px; }
+  .ei-title { font-size: 17px; }
+  .ei-sub { font-size: 10px; }
+  .ei-pilots-grid { grid-template-columns: 1fr; }
+  .ei-mecha-grid { grid-template-columns: 1fr; }
+  .ei-mecha-card { grid-template-columns: 84px minmax(0, 1fr); }
+  .ei-pane--seats .ei-seat-grid, .ei-seat-grid--reserve { grid-template-columns: 1fr; }
+  .ei-unitgrid { grid-template-columns: 1fr; }
+  .ei-facgrid { grid-template-columns: 1fr; }
+  .ei-front-grid { grid-template-columns: 1fr; }
+  .ei-flow { grid-template-columns: 1fr; }
+  .ei-pilot-card .ei-pstat-k { font-size: 7.5px; }
+  .ei-pilot-card .ei-pstat b { font-size: 9.5px; }
+  .ei-logline { grid-template-columns: 1fr; gap: 1px; }
+  .ei-logtime { display: none; }
+  .ei-logtype { justify-self: start; }
+  .ei-pagehead .ei-head-actions { justify-content: flex-start; }
+  #tabs .tab-ico { display: none; }
   .ei-table--slots { min-width: 430px; }
-  .ei-rating-panel-head .ei-rating { margin-left: 0; }
+  .ei-slotwrap { overflow-x: auto; }
+}
+
+/* 极窄屏（≤400）：顶部资源两列换行，仍然只允许内部滚动 */
+@media (max-width: 400px) {
+  .ei-page-head-actions .btn { flex: 1 1 auto; }
+  .ei-seat-actions .btn { flex: 1 1 auto; }
+}
+
+/* ============================================================
+ * 13. 详情 / 事件弹窗的响应式（v4：单列 + 内部滚动，绝不横向溢出）
+ * ========================================================== */
+/* 机师立绘源图是 1:1 方图：资料卡用方框 contain，不裁头也不留大片空白 */
+/* （eikan.css 的补充块给 .ei-portrait-xl 定了 height:252px，这里显式 height:auto 让方框生效） */
+.ei-modal-pilot .ei-portrait-xl { aspect-ratio: 1 / 1; height: auto; }
+.ei-modal-pilot .ei-portrait-xl .ei-avatar img { object-fit: contain; object-position: center center; }
+
+@media (max-width: 900px) {
+  .ei-detail { grid-template-columns: minmax(0, 1fr); }
+  .ei-detail-right { min-width: 0; }
+  .ei-detail-left { flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+  .ei-detail-left > .ei-portrait-xl,
+  .ei-detail-left .ei-mecha-stage {
+    flex: 0 0 150px;
+    width: 150px;
+    height: 172px;
+    aspect-ratio: auto;
+    margin-right: 4px;
+  }
+  .ei-detail-left > .ei-detail-name,
+  .ei-detail-left > .ei-detail-badges,
+  .ei-detail-left > .ei-detail-assign,
+  .ei-detail-left > .ei-rating-panel,
+  .ei-detail-left > .ei-detail-conds,
+  .ei-detail-left > .ei-detail-career,
+  .ei-detail-left > .ei-traits9,
+  .ei-detail-left > .btn { flex: 1 1 100%; }
+  .ei-detail-left > .ei-detail-name { margin-top: 0; }
+  .ei-traits9 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 760px) {
+  .sc-overlay { padding: 8px; align-items: flex-start; overflow-y: auto; }
+  .sc-modal { max-height: calc(100dvh - 16px); }
+  .sc-overlay--wide .sc-modal { max-width: 100%; }
+  .ei-vn-modal { grid-template-columns: 1fr; min-height: 0; max-height: none; }
+  .ei-vn-stage { min-height: 148px; max-height: 180px; border-right: 0; border-bottom: 3px solid var(--ei-ink); }
+  .ei-vn-dialog { max-height: none; }
+  .ei-vn-text { font-size: 13px; padding: 8px 10px; }
+  .ei-table--slots { min-width: 460px; }
+  .ei-slotwrap { overflow-x: auto; }
+  .ei-detail-sec h3 { font-size: 12px; }
+}
+
+@media (max-width: 560px) {
+  .ei-detail-left > .ei-portrait-xl,
+  .ei-detail-left .ei-mecha-stage { flex: 0 0 116px; width: 116px; height: 138px; }
+  .ei-traits9 { grid-template-columns: minmax(0, 1fr); }
+  .ei-mechstats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ei-strow-k { flex-basis: 46px; font-size: 10.5px; }
+  .ei-strow-v { flex-basis: 70px; }
+  .ei-table--slots { min-width: 430px; }
 }

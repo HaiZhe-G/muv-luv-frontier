@@ -1,9 +1,11 @@
-// 周训练盘 v2 —— 荣冠模式（実況パワフルプロ野球「栄冠ナイン」）适配
+// 周训练盘 v4 —— 荣冠模式（実況パワフルプロ野球「栄冠ナイン」）适配 + 训练月（4 周 × 7 天 = 28 天）
 // 依据：docs/BOARD_EIKAN_SPEC.md（正确机制） + docs/SYSTEMS_V3.md §2（仅参考设施联动）
 // 纯逻辑，不碰 DOM。
 //
 // 核心机制：
 //   - 1 周 = 7 天；state.board.tiles 固定 7 格（day1 周初起点 → day7）。
+//   - 1 个训练月 = 4 周 × 7 天 = 28 天（1 年 52 周 = 13 个训练月），与 campaign.settleWeek
+//     每 4 周一次的月结对齐：满 28 天换月，不需要改周循环。
 //   - 训练卡面数字 = 推进天数 steps 1—5；选卡后 day += steps（不能越过 day7 / 固定大格）。
 //   - 每前进 1 天按卡面训练内容给全队经验（走 training.js 的 trainXp/softCapFor/XP_PER_POINT）。
 //   - 停下的格子触发落点事件；中间格只出现在 path 里、不触发。
@@ -11,34 +13,42 @@
 //   - day 到 7 或踩到固定大格（固定战斗/固定事件）→ 周结束；调用 campaign.settleWeek 走既有
 //     周结算（资源/事件/战斗/月结/恢复，不再执行旧 trainWeek 大增长），然后生成下一周盘。
 //   - 战斗周 day7 = 固定战斗大格：weekEnded=true 但不推进日期（等 finishBattle 战后推进）。
+//   - 进度保证：手牌整手都无法推进时自动补一张「基础体能训练（1 天）」保底卡，
+//     因此可以只靠出卡自然推进周/月，不依赖「推进一周 / 到事件」按钮。
 //
 // state.board：
 //   { year, week, day:1..7, days:7, tiles:[7], hand:[3—6], deck:[], handSize, efficiency,
-//     history:[], teamFocus:[], finished, battleDue, fixedDay, fixedType, turn, lastPlay, lastEvents }
+//     history:[], teamFocus:[], finished, battleDue, fixedDay, fixedType, turn, lastPlay, lastEvents,
+//     monthIndex:1..13, monthWeek:1..4, monthDays:28 }
 //
-// 主要 API：
-//   ensureBoard(state)            旧存档惰性初始化 / 归一化
+// 主要 API（保持向后兼容）：
+//   ensureBoard(state)            旧存档惰性初始化 / 归一化（补训练月字段）
 //   generateWeekBoard(state)      生成当周 7 天盘（别名 generateBoard）
-//   drawHand(state)               从牌库补到手牌上限
+//   drawHand(state)               从牌库补到手牌上限（含保底卡保证）
+//   ensureProgressCard(state,board) 无可用推进卡时补保底训练卡
 //   playCard(state, cardId)       选卡 → 前进天 → 逐日经验 → 落格结算 → 消耗/补抽 → 周结束
 //   previewCard(state, cardId)    UI 预览：走几天 / 经过哪些格 / 经验倍率 / 落点
 //   finishWeek(state, opts)       day≥7/固定格时调用周循环，生成下一周盘
-//   boardSummary(state)           UI 只读摘要（7 格 / 手牌 / 下次效率 / 设施面板）
+//   boardSummary(state)           UI 只读摘要（新增 month / yearSchedule / monthDay 等）
+//   trainingMonthOf(week)         周 → 训练月（index 1—13 / startWeek / endWeek / weekOfMonth / days）
+//   monthPlan(state)              当前训练月 4 周 × 7 天月盘数据（当前周真实格，其余周预测/已过/未进行）
+//   yearSchedulePlan(state)       全年 13 个训练月 × 4 周赛程（UI 年度悬浮窗）
 import {
   clamp, pick, weightedPick
 } from '../core/util.js';
 import {
   facilityLevel, FACILITY_NAMES, FACILITY_KEYS,
   boardSpec, boardFacilityBonus, facilityBoardBonus,
-  BOARD_GROWTH_SCALE, BOARD_DAYS
+  BOARD_GROWTH_SCALE, BOARD_DAYS, BOARD_FIXED_BATTLE_DAY
 } from './base.js';
 import {
   QUALITIES, qualityById, qualityIndex, rollQuality,
   ensureTeamFocus, setTeamFocus, TEAM_FOCUS_MAX,
   CARD_TEMPLATES, cardView, describeEffects, cardTotalEffects,
-  applyEffectsPack, drawCard, cardPool, cardWeight, maxHandSize
+  applyEffectsPack, drawCard, cardPool, cardWeight, maxHandSize,
+  instantiateCard
 } from './training_cards.js';
-import { settleWeek, currentMission, makeEnemy } from './campaign.js';
+import { settleWeek, currentMission, makeEnemy, ensureSchedule, nextBattleWeek } from './campaign.js';
 
 // 训练卡公共导出（UI 可从 board.js 统一取）
 export {
@@ -71,8 +81,21 @@ export const BOARD_TUNING = Object.freeze({
   yellowEfficiencyMax: 2.0,
   handMixTrainingGuarantee: true,
   maxHandSpecial: 1,            // 手牌最多同时 1 张不移动特殊卡
-  fixedEventChanceMod: 5        // 约 1/5 的普通周出现固定事件大格
+  fixedEventChanceMod: 5,       // 约 1/5 的普通周出现固定事件大格
+  weeksPerMonth: 4,             // 1 个训练月 = 4 周 = 28 天（与周结算 4 周一次的月结对齐）
+  daysPerWeek: 7
 });
+
+// 训练月：1 年 52 周 = 13 个训练月，每月固定 4 周 × 7 天 = 28 天。
+// 与 campaign.settleWeek 每 4 周一次的月结对齐，因此“28 天换月”不需要改周循环。
+export function trainingMonthOf(week) {
+  const w = clamp(Math.round(num(week)) || 1, 1, 52);
+  const per = BOARD_TUNING.weeksPerMonth;
+  const index = Math.floor((w - 1) / per) + 1; // 1—13
+  const startWeek = (index - 1) * per + 1;
+  return { index, startWeek, endWeek: startWeek + per - 1, weekOfMonth: w - startWeek + 1, weeks: per, days: per * BOARD_TUNING.daysPerWeek };
+}
+
 
 // ============================================================
 // 7 天日程格类型（22 种；覆盖 spec §4 全部清单 + 周初起点）
@@ -368,12 +391,16 @@ const FIXED_EVENTS = Object.freeze([
   { id: 'refit_check', name: '换装检阅', desc: '新装备换装检阅，机体得到整备。', effects: { repair: 10, res: { PART: -2 } } }
 ]);
 
-function rollFixedEvent(state) {
-  const h = hashStr(`${state.seed >>> 0}:${num(state.year)}:${num(state.week)}:fixed`);
+function rollFixedEventFor(state, year, week) {
+  const h = hashStr(`${state.seed >>> 0}:${num(year)}:${num(week)}:fixed`);
   if ((h % BOARD_TUNING.fixedEventChanceMod) !== 0) return null;
   const day = 4 + (h >>> 3) % 4; // day 4—7（不可越过的大格）
   const ev = FIXED_EVENTS[(h >>> 7) % FIXED_EVENTS.length];
   return { day, event: ev, hash: h };
+}
+
+function rollFixedEvent(state) {
+  return rollFixedEventFor(state, state.year, state.week);
 }
 
 function battleTile(state, mission, day) {
@@ -429,6 +456,210 @@ function applyStartTile(state, tile) {
   return { title: tile.title, desc: tile.desc, effectLines: lines, report };
 }
 
+// ============================================================
+// 训练月（4 周 × 7 天 = 28 天）—— UI 月盘 / 年度悬浮窗数据源
+// ============================================================
+function absWeekOf(year, week) { return num(year) * 52 + num(week); }
+
+// 战役开始的绝对周：当前绝对周 − 已进行周数（stats.weeks）。
+// 用于区分「本周之前的已进行周（已过）」与「战役开始前的周（未进行）」。
+function campaignStartAbs(state) {
+  const played = Math.max(0, num(state && state.stats && state.stats.weeks));
+  return absWeekOf(state.year, state.week) - played;
+}
+
+// 非当前周：不消耗 rng，只用 seed+年+周 hash 预测固定大格（与 generateWeekBoard 的
+// rollFixedEventFor 完全一致），其余日格标记为「训练日 / 已结束 / 未进行」占位。
+function plannedDayCell(state, week, day, ctx) {
+  const cell = {
+    day,
+    idx: day - 1,
+    week,
+    type: 'training',
+    typeName: '训练日',
+    title: day === 1 ? '周初' : '训练日',
+    desc: '',
+    icon: day === 1 ? '始' : '训',
+    quality: 'white',
+    qualityLabel: '白',
+    qualityColor: '#a4947a',
+    fixed: false,
+    resolved: false,
+    passed: !!ctx.past,
+    current: false,
+    placeholder: true,
+    planned: true,
+    isStart: day === 1,
+    isBattle: false,
+    isFixedEvent: false,
+    effectLines: []
+  };
+  if (ctx.pre) {
+    cell.type = 'pre';
+    cell.typeName = '未进行';
+    cell.title = '战役开始前';
+    cell.icon = '—';
+    cell.tone = 'white';
+    return cell;
+  }
+  if (ctx.past) {
+    cell.type = 'past';
+    cell.typeName = '已结束';
+    cell.title = '已结束';
+    cell.icon = '済';
+    cell.tone = 'white';
+    return cell;
+  }
+  if (ctx.mission && day === ctx.missionDay) {
+    cell.type = 'battle';
+    cell.typeName = '固定战斗大格';
+    cell.title = `固定作战：${ctx.mission.name || '战线作战'}`;
+    cell.desc = `${ctx.mission.grade || 'C'} 级作战，到达后无法越过并出击。`;
+    cell.icon = '戰';
+    cell.quality = 'white';
+    cell.fixed = true;
+    cell.isBattle = true;
+    cell.missionId = ctx.mission.id || null;
+    cell.grade = ctx.mission.grade || null;
+    return cell;
+  }
+  if (ctx.fixedEvent && Number(ctx.fixedEvent.day) === day) {
+    cell.type = 'fixed_event';
+    cell.typeName = '固定事件大格';
+    cell.title = ctx.fixedEvent.event.name;
+    cell.desc = ctx.fixedEvent.event.desc || '';
+    cell.icon = '式';
+    cell.fixed = true;
+    cell.isFixedEvent = true;
+    cell.effectLines = describeEffects(ctx.fixedEvent.event.effects || {});
+    return cell;
+  }
+  if (ctx.mission && day === ctx.missionDay) {
+    cell.fixed = true;
+  }
+  return cell;
+}
+
+function missionView(m) {
+  if (!m) return null;
+  return {
+    id: m.id || m.missionId || null,
+    name: m.name || '战线作战',
+    grade: m.grade || 'C',
+    week: num(m.week),
+    intensity: num(m.intensity),
+    terrain: m.terrain || '',
+    done: !!m.done
+  };
+}
+
+// 当前训练月（4 周 × 7 天 = 28 天）：当前周取真实 board.tiles，其余周为预测占位。
+export function monthPlan(state) {
+  if (!state || typeof state !== 'object') return null;
+  const board = ensureBoard(state);
+  const curWeek = clamp(num(state.week) || (board && board.week) || 1, 1, 52);
+  const tm = trainingMonthOf(curWeek);
+  let schedule = [];
+  try { schedule = ensureSchedule(state) || []; } catch (err) { schedule = []; }
+  const findMission = (week) => schedule.find(m => m && Number(m.year) === Number(state.year) && Number(m.week) === week) || null;
+  const curAbs = absWeekOf(state.year, curWeek);
+  const startAbs = campaignStartAbs(state);
+  const weeks = [];
+  for (let i = 0; i < tm.weeks; i++) {
+    const week = tm.startWeek + i;
+    const abs = absWeekOf(state.year, week);
+    const mission = findMission(week);
+    const current = week === curWeek;
+    const pre = abs < startAbs;
+    const past = !pre && abs < curAbs;
+    const fixedEvent = current ? null : rollFixedEventFor(state, state.year, week);
+    const ctx = { mission, missionDay: BOARD_FIXED_BATTLE_DAY, fixedEvent, past, pre };
+    const days = [];
+    for (let d = 1; d <= BOARD_TUNING.daysPerWeek; d++) {
+      if (current && board && board.tiles && board.tiles[d - 1]) {
+        days.push(tileView(board.tiles[d - 1], { selected: d === num(board.day) }));
+      } else {
+        days.push(plannedDayCell(state, week, d, ctx));
+      }
+    }
+    weeks.push({
+      week,
+      weekOfMonth: i + 1,
+      current,
+      past,
+      pre,
+      future: abs > curAbs,
+      mission: mission ? missionView(mission) : null,
+      fixedEvent: fixedEvent ? { day: fixedEvent.day, id: fixedEvent.event.id, name: fixedEvent.event.name, desc: fixedEvent.event.desc || '' } : null,
+      days,
+      fixed: !!((mission && !past && !pre) || (fixedEvent && !past && !pre))
+    });
+  }
+  const weekOfMonth = clamp(tm.weekOfMonth, 1, tm.weeks);
+  const day = board ? clamp(num(board.day) || 1, 1, BOARD_TUNING.daysPerWeek) : 1;
+  const dayOfMonth = pastOrCurrentDay(weekOfMonth, day);
+  return {
+    index: tm.index,
+    label: `训练月 ${tm.index}`,
+    year: num(state.year),
+    startWeek: tm.startWeek,
+    endWeek: tm.endWeek,
+    weeks: tm.weeks,
+    days: tm.days,
+    dayOfMonth,
+    weekOfMonth,
+    day,
+    currentWeek: curWeek,
+    progress: round3(dayOfMonth / tm.days),
+    nextWeek: curWeek + 1 <= 52 ? curWeek + 1 : null,
+    weeksData: weeks
+  };
+}
+
+function pastOrCurrentDay(weekOfMonth, day) {
+  const v = Math.max(1, Math.round((weekOfMonth - 1) * BOARD_TUNING.daysPerWeek + day));
+  return clamp(v, 1, BOARD_TUNING.weeksPerMonth * BOARD_TUNING.daysPerWeek);
+}
+
+// 全年 52 周 = 13 个训练月的赛程（悬浮窗数据源）：固定作战 / 预测固定事件 / 当前周标记
+export function yearSchedulePlan(state) {
+  if (!state || typeof state !== 'object') return null;
+  let schedule = [];
+  try { schedule = ensureSchedule(state) || []; } catch (err) { schedule = []; }
+  const cur = clamp(num(state.week) || 1, 1, 52);
+  const per = BOARD_TUNING.weeksPerMonth;
+  const curAbs = absWeekOf(state.year, cur);
+  const startAbs = campaignStartAbs(state);
+  const months = [];
+  for (let m = 1; m <= Math.ceil(52 / per); m++) {
+    const startWeek = (m - 1) * per + 1;
+    const weeks = [];
+    for (let w = startWeek; w < startWeek + per && w <= 52; w++) {
+      const abs = absWeekOf(state.year, w);
+      const mission = schedule.find(x => x && Number(x.year) === Number(state.year) && Number(x.week) === w) || null;
+      const fixed = rollFixedEventFor(state, state.year, w);
+      weeks.push({
+        week: w,
+        current: w === cur,
+        past: abs < startAbs ? false : abs < curAbs,
+        pre: abs < startAbs,
+        mission: mission ? missionView(mission) : null,
+        fixedEvent: fixed ? { day: fixed.day, id: fixed.event.id, name: fixed.event.name } : null
+      });
+    }
+    months.push({ index: m, label: `训练月 ${m}`, startWeek, endWeek: startWeek + per - 1, current: cur >= startWeek && cur < startWeek + per, weeks });
+  }
+  let nextBattle = null;
+  try { nextBattle = nextBattleWeek(state); } catch (err) { nextBattle = null; }
+  return {
+    year: num(state.year),
+    currentWeek: cur,
+    months,
+    missions: schedule.map(missionView).filter(Boolean),
+    nextBattle: nextBattle ? { year: num(nextBattle.year), week: num(nextBattle.week), name: nextBattle.name, grade: nextBattle.grade, due: !!nextBattle.due } : null
+  };
+}
+
 // 保证 7 天盘里至少有 1 个白格 + 1 个（蓝/绿/黄）核心格（不替换固定大格）
 function ensureTileVariety(state, tiles) {
   const flexible = tiles.filter(t => t.day >= 2 && !t.fixed);
@@ -477,6 +708,50 @@ function fillDeck(state, board) {
   }
 }
 
+// 手牌构成保证：至少 1 张训练卡；不移动特殊卡最多 1 张；且至少 1 张能推进天数的卡。
+// 若整手牌都无法移动（极端：全是 steps=0 特殊卡），自动补一张保底「基础体能训练 1 天」，
+// 保证「不点推进按钮、只靠出卡」也能自然走完周/月（见任务要求 4）。
+const BAILOUT_CARD_TEMPLATE = Object.freeze({
+  id: 'bailout_basic', name: '基础体能训练', content: '体能训练 · 保底', kind: 'training', training: true,
+  steps: 1, focus: ['MOB', 'EXE'], facility: null, minLevel: 1, weight: 1,
+  effects: { stats: { MOB: 0.004, EXE: 0.003 }, fatigue: 0.6 },
+  desc: '日程保底训练：没有可推进的卡时自动补入，确保日程继续前进。'
+});
+
+function hasMobileCard(hand) {
+  return (Array.isArray(hand) ? hand : []).some(c => c && num(c.steps) > 0 && c.mobile !== false);
+}
+
+function makeBailoutCard(state) {
+  const card = instantiateCard(state, BAILOUT_CARD_TEMPLATE, QUALITIES[0]);
+  card.id = `tc_bailout_${num(state.year)}_${num(state.week)}_${num(state.cardSeq) || 0}`;
+  card.steps = 1;
+  card.mobile = true;
+  card.training = true;
+  card.utility = null;
+  card.stepsLabel = '训练持续时间：1 天';
+  card.bailout = true;
+  card.source = '保底';
+  card.sourceType = 'bailout';
+  return card;
+}
+
+// 手牌里若没有能推进天数的卡，插入一张保底卡（幂等；返回补入的卡或 null）
+export function ensureProgressCard(state, board) {
+  if (!state || !board || board.finished) return null;
+  if (hasMobileCard(board.hand)) return null;
+  if (!Array.isArray(board.hand)) board.hand = [];
+  const card = makeBailoutCard(state);
+  // 手牌已满时先挤掉一张特殊卡（steps=0），否则挤掉最后一张
+  if (board.hand.length >= (num(board.handSize) || 3)) {
+    let idx = board.hand.findIndex(c => c && num(c.steps) === 0);
+    if (idx < 0) idx = board.hand.length - 1;
+    if (idx >= 0) board.hand.splice(idx, 1);
+  }
+  board.hand.push(card);
+  return card;
+}
+
 // 手牌构成保证：至少 1 张训练卡；不移动特殊卡最多 1 张
 function ensureHandMix(state, board) {
   const hand = board.hand;
@@ -508,6 +783,8 @@ function fillHandInternal(state, board) {
     drawn.push(card);
   }
   ensureHandMix(state, board);
+  const bailout = ensureProgressCard(state, board);
+  if (bailout) drawn.push(bailout);
   return { ok: true, drawn, hand: board.hand, deckCount: (board.deck || []).length };
 }
 
@@ -545,7 +822,7 @@ export function generateWeekBoard(state, opts = {}) {
   ensureTileVariety(state, tiles);
 
   const board = {
-    version: 2,
+    version: 3,
     year: num(state.year),
     week: num(state.week),
     day: 1,
@@ -565,7 +842,11 @@ export function generateWeekBoard(state, opts = {}) {
     lastPlay: null,
     lastEvents: [],
     startEvent: null,
-    spec
+    spec,
+    // 训练月（4 周 × 7 天 = 28 天）：28 天换月，与周结算 4 周一次的月结一致
+    monthIndex: trainingMonthOf(num(state.week)).index,
+    monthWeek: trainingMonthOf(num(state.week)).weekOfMonth,
+    monthDays: BOARD_TUNING.weeksPerMonth * BOARD_TUNING.daysPerWeek
   };
   state.board = board;
   fillDeck(state, board);
@@ -600,6 +881,11 @@ export function ensureBoard(state) {
   if (!Array.isArray(b.lastEvents)) b.lastEvents = [];
   if (!Number.isFinite(Number(b.day))) b.day = 1;
   if (Number(b.day) > Number(b.days)) b.day = Number(b.days);
+  // 训练月字段（旧存档补全）
+  const tm = trainingMonthOf(Number(b.week));
+  if (!Number.isFinite(Number(b.monthIndex))) b.monthIndex = tm.index;
+  if (!Number.isFinite(Number(b.monthWeek))) b.monthWeek = tm.weekOfMonth;
+  if (!Number.isFinite(Number(b.monthDays))) b.monthDays = BOARD_TUNING.weeksPerMonth * BOARD_TUNING.daysPerWeek;
   b.teamFocus = ensureTeamFocus(state).slice();
   for (const t of b.tiles) {
     if (!t || typeof t !== 'object') continue;
@@ -608,6 +894,7 @@ export function ensureBoard(state) {
     if (typeof t.fixed !== 'boolean') t.fixed = false;
   }
   if (b.hand.length < b.handSize && !b.finished) fillHandInternal(state, b);
+  else if (!b.finished) ensureProgressCard(state, b);
   state.trainingCards = b.hand;
   return b;
 }
@@ -1029,6 +1316,9 @@ export function boardSummary(state) {
   const hand = board.hand || [];
   const battleMission = board.battleDue ? (currentMission(state) || null) : null;
   const battleEnemy = battleMission ? makeEnemy(state, battleMission) : null;
+  const month = monthPlan(state);
+  const yearSchedule = yearSchedulePlan(state);
+  const monthDay = month ? month.dayOfMonth : null;
   return {
     year: board.year,
     week: board.week,
@@ -1061,7 +1351,15 @@ export function boardSummary(state) {
     facilities: facilityPanelData(state),
     facility: boardFacilityBonus(state),
     spec,
-    qualities: QUALITIES.map(q => ({ id: q.id, label: q.label, name: q.name, color: q.color, mult: q.mult }))
+    qualities: QUALITIES.map(q => ({ id: q.id, label: q.label, name: q.name, color: q.color, mult: q.mult })),
+    // ---- v4：训练月（4 周 × 7 天 = 28 天）与全年赛程（悬浮窗）----
+    month,
+    monthIndex: month ? month.index : null,
+    monthLabel: month ? month.label : '',
+    monthDay,
+    monthDays: month ? month.days : BOARD_TUNING.weeksPerMonth * BOARD_TUNING.daysPerWeek,
+    monthProgress: month ? month.progress : 0,
+    yearSchedule
   };
 }
 

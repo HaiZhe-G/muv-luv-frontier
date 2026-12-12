@@ -1,4 +1,4 @@
-// 训练卡系统 v2（荣冠模式：卡面数字 = 推进天数 1—5 天；纯逻辑，不碰 DOM）
+﻿// 训练卡系统 v2（荣冠模式：卡面数字 = 推进天数 1—5 天；纯逻辑，不碰 DOM）
 // 依据：docs/BOARD_EIKAN_SPEC.md
 //
 // 核心规则：
@@ -15,6 +15,7 @@ import { clamp, rng, weightedPick, pick, STAT_KEYS } from '../core/util.js';
 import { addRes, log } from '../core/state.js';
 import { facilityLevel, FACILITY_NAMES, boardSpec } from './base.js';
 import { softCapFor, XP_PER_POINT } from './training.js';
+import { cardExpMods } from './trait_effects.js';
 
 // ============================================================
 // 品质（白 / 蓝 / 紫 / 金）—— 训练盘格子与训练卡共用
@@ -350,11 +351,13 @@ export function applyEffectsPack(state, effects, opts = {}) {
   const report = { gains: [], fatigue: 0, stress: 0, res: {}, data: 0, heal: 0, repair: 0, exp: 0, injury: 0, messages: [] };
   const healthy = Array.isArray(opts.targets) ? opts.targets : trainablePilots(state);
   const living = Array.isArray(opts.targets) ? opts.targets : allLivingPilots(state);
+  let traitCardMult = 1;
+  try { traitCardMult = Number(cardExpMods(healthy).cardXpMult) || 1; } catch (e) { traitCardMult = 1; }
 
   if (eff.stats) {
     for (const [stat, val] of Object.entries(eff.stats)) {
       if (!STAT_KEYS.includes(stat)) continue;
-      const amount = num(val) * mult * xpMult;
+      const amount = num(val) * mult * xpMult * traitCardMult;
       for (const p of healthy) {
         const gained = grantStatXp(state, p, stat, amount);
         if (gained > 0) report.gains.push({ pilotId: p.id, stat, points: gained, value: p.stats[stat] });
@@ -609,3 +612,4 @@ export function cardView(card) {
 }
 
 export const CARD_SOURCES = Object.freeze(['设施', '队伍重点', '事件', '基地']);
+

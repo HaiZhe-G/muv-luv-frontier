@@ -1,9 +1,10 @@
-// 基地设施 / 月资源结算 / 维修与医疗（纯逻辑，不碰 DOM）
+﻿// 基地设施 / 月资源结算 / 维修与医疗（纯逻辑，不碰 DOM）
 // 数值依据：讨论稿 12 §2.1（收入/支出）、§2.2（设施）、§2.3.4（医疗）、§2.4.2（维修）；
 // 11 §6（经济曲线）、§6.5（设施成本）。单位：CR = kCR，SUP = 吨。
 import { clamp } from '../core/util.js';
 import { addRes, log } from '../core/state.js';
 import { DATA } from '../data/index.js';
+import { repairMods, economyMods } from './trait_effects.js';
 
 // 9 项核心设施（与 state.base.facilities 对齐）
 export const FACILITY_KEYS = ['hangar', 'repair', 'training', 'simulator', 'medical', 'rnd', 'barracks', 'command', 'supply'];
@@ -108,7 +109,9 @@ export function monthlyIncome(state) {
   const K_un = 0.80;
   const grant = Math.round(B * funding * K_res * K_size * K_un);
   const sponsor = Math.round(B * 0.02);
-  return { base: Math.round(B), funding, K_res, K_size, K_un, grant, sponsor, total: grant + sponsor };
+  let total = grant + sponsor;
+  try { total = Math.round(total * (Number(economyMods(state).incomeMult) || 1)); } catch (e) { /* ignore */ }
+  return { base: Math.round(B), funding, K_res, K_size, K_un, grant, sponsor, total };
 }
 
 // 月支出：设施维护 + 机师薪 + 支援人员 + 机体维护 + 行政 + 训练/补给消耗
@@ -182,7 +185,9 @@ export function repairTick(state) {
     if (missing <= 0) continue;
     // 维修点：缺失 HP × 单价 × 通胀 × 等级折扣（Lv1 约 1.5，Lv5 约 1.2 kCR/点）
     const unitPrice = REPAIR_CR_PER_HP * Math.max(0.7, 1 - 0.06 * (lv - 1));
-    const crCost = Math.max(16, Math.round(missing * unitPrice * infl));
+    let rm = { repairSpeedMult: 1, repairCostMult: 1 };
+    try { rm = repairMods(state, u); } catch (e) { /* ignore */ }
+    const crCost = Math.max(16, Math.round(missing * unitPrice * infl * (Number(rm.repairCostMult) || 1)));
     const partCost = Math.max(1, Math.min(4, Math.ceil(missing / 60)));
     if ((Number(state.resources.PART) || 0) < partCost || (Number(state.resources.CR) || 0) < crCost) {
       report.skipped++;
@@ -197,7 +202,7 @@ export function repairTick(state) {
     const wrecked = u.destroyedInBattle === true || Number(u.hp) <= 0;
     u.status = 'repair';
     // 每周修复 50%（维修厂等级再 +5%/级）
-    const perWeek = Math.max(1, Math.ceil(maxHp * (0.5 + 0.05 * (lv - 1))));
+    const perWeek = Math.max(1, Math.ceil(maxHp * (0.5 + 0.05 * (lv - 1)) * (Number(rm.repairSpeedMult) || 1)));
     u.hp = clamp(Number(u.hp) + perWeek, 0, maxHp);
     u.repairWeeks = Math.max(0, (Number(u.repairWeeks) || 0) - 1);
     if (u.hp >= maxHp) {
@@ -396,3 +401,4 @@ export function boardSpec(state) {
     growthScale: BOARD_GROWTH_SCALE
   };
 }
+

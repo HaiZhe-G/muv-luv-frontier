@@ -9,7 +9,8 @@ import {
 } from '../js/data/traits.js';
 import {
   pilotRating, unitRating, gradeOfStars, finalStatsForPilot,
-  traitScoreOf, RATING_GRADE_BANDS, RATING_WEIGHTS, weaponStatsForUnit
+  traitScoreOf, RATING_GRADE_BANDS, RATING_WEIGHTS, weaponStatsForUnit,
+  pilotStatsForRating, pilotStatScoreOf
 } from '../js/sim/rating.js';
 import {
   traitTooltipHtml, getTraitInfo, traitTipAttrs,
@@ -47,7 +48,7 @@ function syntheticPilot(rnd, opts = {}) {
 
 function syntheticUnit(chassisStats, opts = {}) {
   return {
-    id: 'u1', chassisId: opts.chassisId || 'F-4', name: '测试机体', nation: 'US', gen: 1,
+    id: opts.id || 'u1', chassisId: opts.chassisId || 'F-4', name: '测试机体', nation: 'US', gen: 1,
     hp: 170, maxHp: 170, stats: { ...chassisStats },
     traits: opts.traits || [],
     slots: opts.slots || [],
@@ -56,6 +57,16 @@ function syntheticUnit(chassisStats, opts = {}) {
     seat: 'P1', repairWeeks: 0
   };
 }
+
+// 7 维全同 / 9 项通用特性全同（G7 近远偏好不计入天赋）
+function uniformStats(v) { const out = {}; for (const k of STAT_KEYS) out[k] = v; return out; }
+function uniformGeneral(v) {
+  const out = {};
+  for (let i = 1; i <= 9; i++) out['G' + i] = i === 7 ? 1 : v;
+  return out;
+}
+// 训练至软上限的成型机师：主 12 / 副 11 / 其余 10，7 维均值 74/7 ≈ 10.57
+const SOFT_CAP_STATS = Object.freeze({ ACC: 10, PWR: 10, MOB: 10, RNG: 11, SNS: 11, CMD: 12, EXE: 10 });
 
 /* ============================================================
  * 1. 特性数据：90 条 / score / desc / 稀有度 / 机体 ID 覆盖
@@ -177,92 +188,153 @@ test('新兵随机特性：可复现、跳过已有特性、大奖包含传说�
 });
 
 /* ============================================================
- * 3. 评级边界 / 白板新兵 / 成型机师
+ * 3. 评级边界 / 白板新兵 / 成型机师 / 机师与机体分离
  * ========================================================== */
-test('评级：E<250 / D<400 / C<550 / B<700 / A<850 / S≥850 边界正确', () => {
+test('评级：F<160 / E<300 / D<430 / C<560 / B<690 / A<820 / S≥820 边界正确', () => {
   const cases = [
-    [1, 'E'], [249, 'E'], [250, 'D'], [399, 'D'], [400, 'C'], [549, 'C'],
-    [550, 'B'], [699, 'B'], [700, 'A'], [849, 'A'], [850, 'S'], [1000, 'S']
+    [1, 'F'], [159, 'F'], [160, 'E'], [299, 'E'], [300, 'D'], [429, 'D'],
+    [430, 'C'], [559, 'C'], [560, 'B'], [689, 'B'], [690, 'A'], [819, 'A'],
+    [820, 'S'], [1000, 'S']
   ];
   for (const [stars, grade] of cases) assert.equal(gradeOfStars(stars), grade, `${stars} → ${grade}`);
-  assert.equal(gradeOfStars(0), 'E', '0 归 E');
+  assert.equal(gradeOfStars(0), 'F', '0 归 F');
   assert.equal(gradeOfStars(5000), 'S', '超上限归 S');
-  assert.ok(RATING_GRADE_BANDS.length >= 6);
+  assert.ok(RATING_GRADE_BANDS.length >= 7, '至少 7 个档位（含 F）');
+  assert.equal(RATING_GRADE_BANDS[0].grade, 'S');
+  assert.equal(RATING_GRADE_BANDS[RATING_GRADE_BANDS.length - 1].grade, 'F');
 });
 
-test('评级：白板新兵（属性 3—6、无特性）约 100—300 星', () => {
+test('评级：白板新兵（属性 3—6、无特性）集中在 50—280 星、E/F，且不被机体装备抬高', () => {
   const rnd = lcg(20241207);
-  const unit = syntheticUnit({ ACC: 1, PWR: 2, MOB: 1, RNG: 1, SNS: 1, ANT: 1 });
   const starsList = [];
   for (let i = 0; i < 200; i++) {
     const pilot = syntheticPilot(rnd, { statMin: 3, statMax: 6, personal: [], mechId: 'u1' });
+    // 故意配一台高属性机体 + 好武器：pilotRating 必须完全不受影响
+    const unit = syntheticUnit({ ACC: 6, PWR: 6, MOB: 6, RNG: 6, SNS: 6, ANT: 6 }, {
+      weaponStats: { ACC: 3, PWR: 3, MOB: 3, RNG: 3, SNS: 3 }
+    });
     const state = { pilots: [pilot], units: [unit] };
     const r = pilotRating(pilot, state);
     assert.equal(r.traitScore, 0, '白板无特性分');
     assert.ok(r.stars >= 1 && r.stars <= 1000, '星级在 1—1000');
-    assert.ok(r.stars >= 100 && r.stars <= 300, `白板新兵 ${r.stars} 星应在 100—300`);
+    assert.ok(['E', 'F'].includes(r.grade), `白板 ${r.stars} 星应为 E/F（实际 ${r.grade}）`);
+    assert.ok(r.stars >= 50 && r.stars <= 300, `白板新兵 ${r.stars} 星应在 50—300`);
+    // 只有机师自身 stats（均值 3—6），不是「机师 + 机体×2 + 装备」
+    assert.deepEqual(r.finalStats, pilotStatsForRating(pilot), 'finalStats 只含机师自身');
     starsList.push(r.stars);
   }
   const mean = starsList.reduce((a, b) => a + b, 0) / starsList.length;
-  assert.ok(mean >= 150 && mean <= 280, `白板均值约 100—300（实际 ${mean.toFixed(0)}）`);
+  assert.ok(mean >= 120 && mean <= 240, `白板均值约 175（实际 ${mean.toFixed(0)}）`);
 });
 
-test('评级：真实 newGame 白板新兵（清空特性）约 100—300 星', () => {
-  // 与 number-dev 的 createPilot（v3 初始 3—6）+ unitStats（机师 + 机体×2 + 装备）联调
-  const state = newGame(20241207);
-  const stars = [];
-  for (const p of state.pilots) {
-    const r = pilotRating({ ...p, personal: [] }, state);
-    assert.ok(r.stars >= 100 && r.stars <= 300, `真实新兵 ${p.name} ${r.stars} 星应在 100—300`);
-    stars.push(r.stars);
+test('评级：真实 newGame 白板新兵（真实特性 / 清空特性）均为 E 或 F', () => {
+  const means = [];
+  for (const seed of [20241207, 7, 424242]) {
+    const state = newGame(seed);
+    const stars = [];
+    for (const p of state.pilots) {
+      const real = pilotRating(p, state);
+      const cleared = pilotRating({ ...p, personal: [] }, state);
+      for (const [label, r] of [['真实特性', real], ['清空特性', cleared]]) {
+        assert.ok(r.stars >= 40 && r.stars <= 300, `${p.name}（${label}）${r.stars} 星应在 40—300`);
+        assert.ok(['E', 'F'].includes(r.grade), `${p.name}（${label}）${r.grade} 应为 E/F`);
+      }
+      // 白板阶段特性几乎不生效：真实特性只能小幅上浮，不能把白板抬进 D
+      assert.ok(real.stars - cleared.stars <= 30, `${p.name} 特性上浮 ${real.stars - cleared.stars} ≤ 30`);
+      // 机师自身 7 维均值 = 清空特性后的 finalAvg（不含机体×2/武器）
+      const selfAvg = STAT_KEYS.reduce((s, k) => s + (Number(p.stats[k]) || 0), 0) / STAT_KEYS.length;
+      assert.ok(Math.abs(cleared.finalAvg - selfAvg) < 0.01, 'pilotRating 只用机师自身 stats');
+      assert.equal(cleared.statScore, pilotStatScoreOf(p.stats), 'statScore 与机师自身属性一致');
+      stars.push(cleared.stars);
+    }
+    assert.ok(stars.length >= 12, '至少 12 名新兵');
+    means.push(stars.reduce((a, b) => a + b, 0) / stars.length);
   }
-  assert.ok(stars.length >= 12, '至少 12 名新兵');
-  const mean = stars.reduce((a, b) => a + b, 0) / stars.length;
-  assert.ok(mean >= 150 && mean <= 290, `真实新兵均值 ${mean.toFixed(0)} 星`);
+  const mean = means.reduce((a, b) => a + b, 0) / means.length;
+  assert.ok(mean >= 120 && mean <= 240, `真实新兵均值 ${mean.toFixed(0)} 星应约 170`);
 });
 
-test('评级：成型机师（最终属性 ~19—20、三传说级特性）约 600—900 星', () => {
-  const rnd = lcg(4242);
-  const pilot = syntheticPilot(rnd, {
-    statMin: 10, statMax: 12, general: 10, personal: ['T-152', 'T-200', 'T-151'], mechId: 'u1'
+test('评级：白板 + 传说特性也只到 E/F（特性不虚高）', () => {
+  const blank = pilotRating({ stats: uniformStats(4.5), general: uniformGeneral(4.5), personal: [] });
+  const legend = pilotRating({ stats: uniformStats(4.5), general: uniformGeneral(4.5), personal: ['T-158'] });
+  assert.ok(['E', 'F'].includes(blank.grade) && ['E', 'F'].includes(legend.grade));
+  assert.ok(legend.stars < 300, `白板 + 传说 ${legend.stars} 星不得进 D`);
+  assert.ok(legend.stars - blank.stars <= 30, '白板阶段特性只小幅加分');
+  // 极端白板（7 维全 6、天赋全 6）+ 传说也不应被抬到 D
+  const extreme = pilotRating({ stats: uniformStats(6), general: uniformGeneral(6), personal: ['T-158'] });
+  assert.ok(extreme.stars < 300, `极端白板 + 传说 ${extreme.stars} 星仍应在 E 档`);
+});
+
+test('评级：成型机师（训练至软上限 + 稀有/传说特性）到 B/A/S', () => {
+  const base = {
+    stats: { ...SOFT_CAP_STATS }, general: uniformGeneral(6),
+    missions: 60, kills: 40, exp: 500
+  };
+  const legend = pilotRating({ ...base, personal: ['T-152', 'T-200', 'T-151'] });
+  const gold = pilotRating({ ...base, personal: ['T-024'] });
+  const rare = pilotRating({ ...base, personal: ['T-002'] });
+  const normal = pilotRating({ ...base, personal: ['T-001'] });
+  const none = pilotRating({ ...base, personal: [] });
+
+  assert.ok(legend.stars >= 690 && legend.stars <= 900, `成型传说 ${legend.stars} 星应 A/S（690—900）`);
+  assert.ok(['A', 'S'].includes(legend.grade), `成型传说等级 ${legend.grade}`);
+  assert.ok(gold.stars >= 690, '成型金特性到 A');
+  assert.ok(rare.stars >= 560, '成型稀有特性到 B/A');
+  assert.ok([rare, gold, legend].every(r => ['B', 'A', 'S'].includes(r.grade)), '成型 + 稀有特性在 B/A/S');
+  assert.ok(normal.stars < legend.stars && none.stars < normal.stars, '特性越好星级越高');
+  assert.ok(none.stars >= 430, '训练至软上限本身至少 C');
+  assert.ok(legend.finalAvg >= 10 && legend.finalAvg <= 11, `成型 7 维均值 ${legend.finalAvg}≈10.57`);
+  assert.equal(legend.statScore, 857, '软上限均值 10.571 → statScore 857');
+  assert.equal(legend.statScore, pilotStatScoreOf(SOFT_CAP_STATS));
+  assert.ok(legend.statPart > legend.traitPart, '属性仍是主要分项');
+  assert.ok(legend.talentScore > 0 && legend.veteranScore > 0);
+});
+
+test('评级：满配仍封顶 1000 星（S 档）', () => {
+  const max = pilotRating({
+    stats: uniformStats(20), general: uniformGeneral(20),
+    personal: ['T-152', 'T-200', 'T-151'], missions: 400, kills: 300, exp: 9000
   });
-  pilot.missions = 40; pilot.kills = 25; pilot.exp = 300;
-  const unit = syntheticUnit({ ACC: 4, PWR: 4, MOB: 4, RNG: 3, SNS: 4, ANT: 4 }, {
-    chassisId: 'F-22',
-    weaponStats: { ACC: 1, PWR: 2, MOB: 1, RNG: 1, SNS: 1 }
-  });
-  const state = { pilots: [pilot], units: [unit] };
-  const r = pilotRating(pilot, state);
-
-  assert.ok(r.traitScore >= 90, `三传说特性评分高（实际 ${r.traitScore}）`);
-  assert.ok(r.finalAvg >= 18.5 && r.finalAvg <= 20, `最终属性均值 ${r.finalAvg} 接近 19—20`);
-  assert.ok(r.stars >= 600 && r.stars <= 900, `成型机师 ${r.stars} 星应在 600—900`);
-  assert.ok(['A', 'S'].includes(r.grade), `成型机师等级 ${r.grade}`);
-  assert.equal(r.statScore, Math.round(r.finalAvg / N_MAX * 1000));
-  assert.ok(r.statPart > r.traitPart, '属性仍是主要分项');
-  assert.ok(r.talentScore > 0 && r.veteranScore > 0);
+  assert.equal(max.stars, 1000, '满配 1000 星');
+  assert.equal(max.grade, 'S');
+  assert.equal(max.statScore, 1000);
+  assert.equal(max.veteranScore, RATING_WEIGHTS.veteran);
 });
 
-test('评级：特性/负面特性会拉开分数；机体评级可用', () => {
-  const unit = syntheticUnit({ ACC: 3, PWR: 3, MOB: 3, RNG: 3, SNS: 3, ANT: 3 });
-  const base = syntheticPilot(lcg(1), { statMin: 8, statMax: 8, general: 8, personal: [] });
-  const good = { ...base, personal: ['T-158'] };
-  const bad = { ...base, personal: ['NG-01', 'T-122'] };
-  const state = { pilots: [base], units: [unit] };
-  const rBase = pilotRating(base, state);
-  const rGood = pilotRating(good, state);
-  const rBad = pilotRating(bad, state);
-  assert.ok(rGood.traitScore > 0 && rGood.traitScore > rBase.traitScore);
-  assert.ok(rBad.traitScore < 0, '负面特性 traitScore 为负');
-  assert.ok(rStars(rGood) > rStars(rBase), '好特性分会提高星级');
-  assert.ok(rStars(rBad) < rStars(rBase), '负面特性会降低星级');
+test('评级：pilotRating 与 unitRating 分离——机体/装备只影响 unitRating', () => {
+  const pilot = syntheticPilot(lcg(20241207), { statMin: 5, statMax: 5, personal: ['T-001'], mechId: 'u1' });
+  const chassisWeak = { ACC: 0, PWR: 0, MOB: 0, RNG: 0, SNS: 0, ANT: 0 };
+  const chassisStrong = { ACC: 6, PWR: 6, MOB: 6, RNG: 6, SNS: 6, ANT: 6 };
+  const weapon = (DATA.weapons || []).find(w => w && w.stats && Number(w.stats.ACC) > 0);
+  assert.ok(weapon, '有带属性加值的武器');
+  const slots = [{ id: 's1', size: weapon.size, type: weapon.type, weaponId: weapon.id }];
 
-  const ur = unitRating({ ...unit, pilotId: base.id }, { pilots: [base], units: [unit] });
-  assert.equal(ur.kind, 'unit');
-  assert.ok(ur.stars >= 1 && ur.stars <= 1000);
-  assert.ok(typeof ur.grade === 'string' && 'EDCBAS'.includes(ur.grade));
+  const weakUnit = syntheticUnit(chassisWeak, { slots: [], weaponStats: {}, traits: [], pilotId: pilot.id });
+  const strongUnit = syntheticUnit(chassisStrong, { slots, traits: ['MT-32'], pilotId: pilot.id });
+  const stateWeak = { pilots: [pilot], units: [weakUnit] };
+  const stateStrong = { pilots: [pilot], units: [strongUnit] };
+
+  const rPilotWeak = pilotRating(pilot, stateWeak);
+  const rPilotStrong = pilotRating(pilot, stateStrong);
+  assert.equal(rPilotWeak.stars, rPilotStrong.stars, 'pilotRating 不受机体/装备影响');
+  assert.deepEqual(rPilotWeak.finalStats, pilotStatsForRating(pilot), 'pilotRating 的 finalStats 只有机师自身');
+
+  const uWeak = unitRating(weakUnit, stateWeak);
+  const uStrong = unitRating(strongUnit, stateStrong);
+  assert.equal(uWeak.kind, 'unit');
+  assert.ok(uStrong.stars > uWeak.stars, `机体/装备更强 → unitRating 更高（${uWeak.stars} → ${uStrong.stars}）`);
+  assert.ok(uStrong.stars >= 1 && uStrong.stars <= 1000);
+  assert.ok(typeof uStrong.grade === 'string' && 'FEDCBAS'.includes(uStrong.grade));
 });
-function rStars(r) { return r.stars; }
+
+test('评级：正面 / 负面特性会拉开星级', () => {
+  const base = { stats: uniformStats(8), general: uniformGeneral(8), personal: [] };
+  const plain = pilotRating(base);
+  const good = pilotRating({ ...base, personal: ['T-158'] });
+  const bad = pilotRating({ ...base, personal: ['T-025', 'T-039'] });
+  assert.ok(good.traitScore > 0 && good.stars > plain.stars, `正面特性提高星级（${plain.stars} → ${good.stars}）`);
+  assert.ok(bad.traitScore < 0 && bad.stars < plain.stars, `负面特性降低星级（${plain.stars} → ${bad.stars}）`);
+});
 
 test('评级：最终属性 = 机师 + 机体×2 + 装备（CMD/EXE 用 ANT）', () => {
   const pilot = syntheticPilot(lcg(7), { statMin: 5, statMax: 5, mechId: 'u1' });

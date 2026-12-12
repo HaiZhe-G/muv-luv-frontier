@@ -40,14 +40,11 @@
     <span id="foot-status">—</span>
   </footer>
 
-  <!-- 底部命令条：推进按钮 + 8 页签 -->
-  <nav id="tabs" class="commandbar" aria-label="命令与页面">
-    <div class="cmd-group">
-      <button class="cmd cmd-primary" id="btn-advance" title="推进一周（空格）"><span class="cmd-ico">▶</span><span class="cmd-txt">推进一周</span></button>
-      <button class="cmd" id="btn-advance-event" title="推进到下一个事件或战斗"><span class="cmd-ico">⏩</span><span class="cmd-txt">到事件 / 战斗</span></button>
-    </div>
+  <!-- 底部命令条：8 页签（推进改由概况页的周训练盘承担，不再有整页推进按钮） -->
+  <nav id="tabs" class="commandbar" aria-label="页面">
+    <span class="cmd-hint" aria-hidden="true"><b>推进</b>：在概况页选训练卡 → 棋子落格 → 周结算</span>
     <div class="tab-group">
-      <button class="tab active" data-tab="overview"><span class="tab-ico">📅</span><span class="tab-txt">概况</span></button>
+      <button class="tab active" data-tab="overview"><span class="tab-ico">🎲</span><span class="tab-txt">概况</span></button>
       <button class="tab" data-tab="pilots"><span class="tab-ico">👤</span><span class="tab-txt">机师</span></button>
       <button class="tab" data-tab="mecha"><span class="tab-ico">🤖</span><span class="tab-txt">机体</span></button>
       <button class="tab" data-tab="formation"><span class="tab-ico">🧩</span><span class="tab-txt">编成</span></button>

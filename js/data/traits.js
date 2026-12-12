@@ -1,8 +1,24 @@
-// 个人/机体特性池（SPEC §2.3 / 讨论稿 08 §8、09 §3.5 精选 90 条）
+// 个人/机体特性池（SPEC §2.3 / 讨论稿 08 §8、09 §3.5 精选 90 条 + v4 机制特性 30 条）
 // rarity ∈ 普通/稀有/金/传说/负面；tag 为领域标签
 // effects 只使用 SPEC §2.3 的效果原子：stat / res / stress / fatigue / repair / data / injury / trait / flag
 // 数值口径：stat 为 N 点加值；stress/fatigue 为百分比点；res 为资源增减
 // score：1—100 特性评分（按 rarity + 效果强度；负面特性低分，供 tooltip / rating 使用）
+//
+// mechanics（v4 机制特性）：条件触发型特性用结构化字段描述，引擎由 js/sim/trait_effects.js 读取执行。
+//   {
+//     kind: 'firstStrike',   // trait_effects.js 内实现的行为类型（唯一键）
+//     hook: 'engage',        // 引擎触发点：battle_start / engage / attack_success / defense_success /
+//                            //   breakthrough / core_strike / unit_destroyed / damage /
+//                            //   weekly_training / training_card / yellow_tile / base_repair / economy / event
+//     timing: '战斗第 1 次交火',      // 触发时机（tooltip 展示）
+//     condition: '担任进攻方且本场尚未交火', // 触发条件（tooltip 展示）
+//     effect: '进攻成功率 +8pp、伤害 ×1.12', // 正面效果（tooltip 展示）
+//     negative: '第 2 次交火起完全失效',      // 负面 / 限制（tooltip 展示）
+//     scope: 'self',         // self / team / enemy / collection
+//     params: { chance: 0.08, dmgMult: 1.12 } // 引擎实际使用的数值
+//   }
+// 机制特性同时保留 effects（基础小幅数值，供 rating/tooltip 数值条），
+// 并在 desc 末尾带【机制】摘要，保证现有 tooltip 不改 UI 也能看到触发条件。
 import { rng, weightedPick } from '../core/util.js';
 
 export const traits = [
@@ -64,8 +80,16 @@ export const traits = [
   },
   {
     id: 'T-015', name: '速射本能', rarity: '稀有', tag: '射击', score: 61,
-    desc: '手比脑子快。连续命中之后，他的射击节奏反而更稳。',
-    effects: [{ type: 'stat', stat: 'ACC', value: 1 }]
+    desc: '手比脑子快。连续命中之后，他的射击节奏反而更稳。【机制】触发：进攻判定成功、结算伤害时；条件：担任进攻方且进攻成功；效果：本交火伤害 ×1.12；负面：进攻失败时无加成，也不提升防御。',
+    effects: [{ type: 'stat', stat: 'ACC', value: 1 }],
+    mechanics: {
+      kind: 'precisionStreak', hook: 'attack_success', scope: 'self',
+      timing: '进攻判定成功、结算伤害时',
+      condition: '担任进攻方且进攻判定成功',
+      effect: '本交火伤害 ×1.12',
+      negative: '进攻失败时无加成，也不提升防御',
+      params: { dmgMult: 1.12 }
+    }
   },
   {
     id: 'T-016', name: '重炮校射', rarity: '稀有', tag: '射击', score: 57,
@@ -177,8 +201,16 @@ export const traits = [
   },
   {
     id: 'T-069', name: '八分钟余烬', rarity: '传说', tag: '防御', score: 90,
-    desc: '八分钟之后，还活着。第一次击坠判定时，他会比任何人都更晚放弃。',
-    effects: [{ type: 'repair', value: 20 }]
+    desc: '八分钟之后，还活着。第一次击坠判定时，他会比任何人都更晚放弃。【机制】触发：被击坠、进行生还判定时；条件：本机被击毁；效果：阵亡判定概率 ×0.5（更容易重伤生还）；负面：不减免被击坠前的伤害，重伤仍需康复。',
+    effects: [{ type: 'repair', value: 20 }],
+    mechanics: {
+      kind: 'survivor', hook: 'crash', scope: 'self',
+      timing: '被击坠、进行生还判定时',
+      condition: '本机被击毁并进入两段生还判定',
+      effect: '阵亡概率 ×0.5（更容易重伤生还）',
+      negative: '不减免被击坠前的伤害；重伤仍需康复',
+      params: { deathMult: 0.5 }
+    }
   },
   {
     id: 'T-078', name: '断臂继续', rarity: '稀有', tag: '防御', score: 52,
@@ -192,9 +224,17 @@ export const traits = [
   },
   // ── 指挥 ──
   {
-    id: 'T-087', name: '编队指挥', rarity: '稀有', tag: '指挥', score: 55,
-    desc: '一句话让全队同频。他在指挥席上，执行效率会自己上涨。',
-    effects: [{ type: 'stat', stat: 'EXE', value: 1 }]
+    id: 'T-087', name: '编队指挥', rarity: '稀有', tag: '指挥', score: 62,
+    desc: '一句话让全队同频。他在指挥席上，执行效率会自己上涨。【机制】触发：战斗开始时（整场光环）；条件：自身存活且在场；效果：本方全体单位 CMD +1（战斗中生效）；负面：只提升指挥属性，不提升火力与机动。',
+    effects: [{ type: 'stat', stat: 'EXE', value: 1 }],
+    mechanics: {
+      kind: 'captain', hook: 'battle_start', scope: 'team',
+      timing: '战斗开始时（整场光环）',
+      condition: '自身存活且在场',
+      effect: '本方全体单位 CMD +1（战斗中生效）',
+      negative: '只提升指挥属性，不提升火力与机动',
+      params: { cmdBonus: 1 }
+    }
   },
   {
     id: 'T-090', name: '反制读心', rarity: '稀有', tag: '指挥', score: 57,
@@ -208,9 +248,17 @@ export const traits = [
   },
   // ── 侦察 ──
   {
-    id: 'T-107', name: '电子干扰', rarity: '稀有', tag: '侦察', score: 54,
-    desc: '让他们的频道全是雪花。看不见的电磁频谱，也是战场。',
-    effects: [{ type: 'stat', stat: 'SNS', value: 1 }]
+    id: 'T-107', name: '电子干扰', rarity: '稀有', tag: '侦察', score: 60,
+    desc: '让他们的频道全是雪花。看不见的电磁频谱，也是战场。【机制】触发：战斗开始时（整场光环）；条件：自身存活且在场；效果：敌方战术等级 −1（整场）；负面：不降低敌方成功率，多台不叠加（上限 −1）。',
+    effects: [{ type: 'stat', stat: 'SNS', value: 1 }],
+    mechanics: {
+      kind: 'jammer', hook: 'battle_start', scope: 'enemy',
+      timing: '战斗开始时（整场光环）',
+      condition: '自身存活且在场',
+      effect: '敌方战术等级 −1（整场）',
+      negative: '不降低敌方成功率；多台不叠加（上限 −1）',
+      params: { tlDebuff: 1 }
+    }
   },
   {
     id: 'T-108', name: 'BETA 嗅觉', rarity: '稀有', tag: '侦察', score: 68,
@@ -291,8 +339,16 @@ export const traits = [
   },
   {
     id: 'T-060', name: '独走癖', rarity: '负面', tag: '机动', score: 10,
-    desc: '一个人飞得更快，也更容易死。编队里的他像一根拔不掉的刺。',
-    effects: [{ type: 'stat', stat: 'CMD', value: -1 }]
+    desc: '一个人飞得更快，也更容易死。编队里的他像一根拔不掉的刺。【机制】触发：每次交火结算时；条件：担任防御方；效果：防御成功率 −3pp（不服从队形）；负面：负面特性，进攻时无影响。',
+    effects: [{ type: 'stat', stat: 'CMD', value: -1 }],
+    mechanics: {
+      kind: 'maverick', hook: 'engage', scope: 'self',
+      timing: '每次交火结算时',
+      condition: '担任防御方',
+      effect: '防御成功率 −3pp（不服从队形）',
+      negative: '负面特性；进攻时无影响',
+      params: { chance: -0.03 }
+    }
   },
   {
     id: 'T-065', name: '疲劳积累', rarity: '负面', tag: '机动', score: 11,
@@ -301,8 +357,16 @@ export const traits = [
   },
   {
     id: 'T-073', name: '旧伤', rarity: '负面', tag: '防御', score: 10,
-    desc: '阴天会疼。医学上它已经痊愈，身体却不同意。',
-    effects: [{ type: 'stat', stat: 'MOB', value: -1 }]
+    desc: '阴天会疼。医学上它已经痊愈，身体却不同意。【机制】触发：本场第 3 次交火起；条件：本场交火数 ≥ 3；效果：成功率 −2pp（旧伤在久战里发作）；负面：负面特性，短期交火无影响。',
+    effects: [{ type: 'stat', stat: 'MOB', value: -1 }],
+    mechanics: {
+      kind: 'oldWound', hook: 'engage', scope: 'self',
+      timing: '本场第 3 次交火起',
+      condition: '本场交火数 ≥ 3',
+      effect: '成功率 −2pp（旧伤在久战里发作）',
+      negative: '负面特性；短期交火无影响',
+      params: { minPitch: 2, chance: -0.02 }
+    }
   },
   {
     id: 'T-104', name: '战场抗命', rarity: '负面', tag: '指挥', score: 8,
@@ -311,8 +375,16 @@ export const traits = [
   },
   {
     id: 'T-122', name: '恐慌', rarity: '负面', tag: '心理', score: 6,
-    desc: '枪一响就想跑。那不是懦弱，是身体先记住了上一次的爆炸。',
-    effects: [{ type: 'stress', value: 8 }]
+    desc: '枪一响就想跑。那不是懦弱，是身体先记住了上一次的爆炸。【机制】触发：队友被击毁后（本场持续）；条件：本场己方已有单位被击毁；效果：成功率 −2pp；负面：负面特性，队友未损失时无影响。',
+    effects: [{ type: 'stress', value: 8 }],
+    mechanics: {
+      kind: 'panic', hook: ['unit_destroyed', 'engage'], scope: 'self',
+      timing: '队友被击毁后（本场持续）',
+      condition: '本场己方已有单位被击毁',
+      effect: '成功率 −2pp',
+      negative: '负面特性；队友未损失时无影响',
+      params: { chance: -0.02 }
+    }
   },
   {
     id: 'T-123', name: '白刃恐惧', rarity: '负面', tag: '心理', score: 9,
@@ -469,6 +541,320 @@ export const traits = [
     id: 'MT-42', name: '驱动强化', rarity: '普通', tag: '机体', score: 36,
     desc: '引擎与腕关节经过强化，动作更干脆。维护工时也跟着涨。',
     effects: [{ type: 'stat', stat: 'MOB', value: 1 }]
+  },
+  // ── 机制特性 v4：战斗（条件触发，trait_effects.js 执行） ──
+  {
+    id: 'T-201', name: '逆境反击', rarity: '稀有', tag: '射击', score: 64,
+    desc: '弹链见底、装甲冒烟的时候，他反而安静下来。残血不是终点，是扳机。【机制】触发：每次交火结算时；条件：自身 HP < 50% 且担任进攻方；效果：进攻成功率 +5pp、伤害 ×1.15；负面：防御方或满血时不生效。',
+    effects: [{ type: 'stat', stat: 'PWR', value: 1 }],
+    mechanics: {
+      kind: 'lastStand', hook: 'engage', scope: 'self',
+      timing: '每次交火结算时',
+      condition: '自身 HP < 50% 且担任进攻方',
+      effect: '进攻成功率 +5pp、伤害 ×1.15',
+      negative: '担任防御方或 HP ≥ 50% 时不生效',
+      params: { hpBelow: 0.5, chance: 0.05, chanceDef: 0.02, dmgMult: 1.15 }
+    }
+  },
+  {
+    id: 'T-202', name: '先手必胜', rarity: '金', tag: '机动', score: 78,
+    desc: '开局第一枪决定后面十分钟的呼吸。他喜欢先把对方的节奏打乱。【机制】触发：战斗第 1 次交火；条件：担任进攻方且本场尚未交火；效果：进攻成功率 +8pp、伤害 ×1.12；负面：第 2 次交火起完全失效。',
+    effects: [{ type: 'stat', stat: 'ACC', value: 1 }],
+    mechanics: {
+      kind: 'firstStrike', hook: 'engage', scope: 'self',
+      timing: '战斗第 1 次交火（首次交火）',
+      condition: '担任进攻方且本场交火数为 0',
+      effect: '进攻成功率 +8pp、伤害 ×1.12',
+      negative: '第 2 次交火起完全失效（一次性）',
+      params: { chance: 0.08, dmgMult: 1.12 }
+    }
+  },
+  {
+    id: 'T-203', name: '铁壁', rarity: '稀有', tag: '防御', score: 60,
+    desc: '第一次冲击永远最重。他把最厚的装甲留给了那一秒。【机制】触发：每场战斗首次受到伤害时；条件：本场未触发过，对核心打击同样生效；效果：该次伤害 −35%（最低 1 点）；负面：每场仅一次，之后不再减伤。',
+    effects: [{ type: 'stat', stat: 'SNS', value: 1 }],
+    mechanics: {
+      kind: 'ironWall', hook: 'damage', scope: 'self',
+      timing: '每场战斗首次受到伤害时',
+      condition: '本场未触发过该机制（含核心打击）',
+      effect: '该次伤害 ×0.65（最低 1 点）',
+      negative: '每场仅一次，之后无减伤',
+      params: { ratio: 0.65 }
+    }
+  },
+  {
+    id: 'T-204', name: '伏击专家', rarity: '稀有', tag: '防御', score: 63,
+    desc: '等的就是它还手的瞬间。防御不是缩起来，是让对手先露出破绽。【机制】触发：防御判定成功、结算反击伤害时；条件：担任防御方且防御成功；效果：反击伤害 ×1.25；负面：防御失败或担任进攻方时无效。',
+    effects: [{ type: 'stat', stat: 'SNS', value: 1 }],
+    mechanics: {
+      kind: 'ambusher', hook: 'defense_success', scope: 'self',
+      timing: '防御判定成功后结算反击伤害时',
+      condition: '担任防御方且防御判定成功',
+      effect: '反击伤害 ×1.25',
+      negative: '防御失败或担任进攻方时无效',
+      params: { dmgMult: 1.25 }
+    }
+  },
+  {
+    id: 'T-205', name: '诱饵大师', rarity: '稀有', tag: '指挥', score: 60,
+    desc: '把一架当诱饵，换整条防线少挨一轮。他算得清这笔账。【机制】触发：每场首次被命中时；条件：己方仍有存活预备单位；效果：该次伤害的 45% 转移给预备单位；负面：预备单位实际承受伤害，无预备则失效。',
+    effects: [{ type: 'stat', stat: 'CMD', value: 1 }],
+    mechanics: {
+      kind: 'decoyMaster', hook: 'damage', scope: 'self',
+      timing: '每场战斗首次被命中时',
+      condition: '己方仍有存活预备单位且本场未触发过',
+      effect: '该次伤害的 45% 转移给一名预备单位',
+      negative: '预备单位实际承受等量伤害；无预备时失效',
+      params: { ratio: 0.45 }
+    }
+  },
+  {
+    id: 'T-208', name: '幸运', rarity: '金', tag: '心理', score: 76,
+    desc: '有些人的弹道就是会莫名偏半米。战友说那是运气，他说那是还没用完的命。【机制】触发：交火掷骰失败时；条件：本方本场尚未使用过重掷；效果：失败判定重掷一次并采用新结果；负面：每场仅一次，重掷仍可能失败。',
+    effects: [{ type: 'stat', stat: 'EXE', value: 1 }],
+    mechanics: {
+      kind: 'lucky', hook: 'engage', scope: 'team',
+      timing: '交火掷骰失败时',
+      condition: '本方本场尚未使用过重掷',
+      effect: '失败判定重掷一次，采用新结果',
+      negative: '每场仅一次；重掷仍可能失败',
+      params: { reroll: true }
+    }
+  },
+  {
+    id: 'T-209', name: '复仇', rarity: '稀有', tag: '心理', score: 62,
+    desc: '频道里少了一个声音之后，他的射击节奏反而更稳。【机制】触发：队友被击毁后（本场持续）；条件：本场己方有单位被击毁；效果：进攻成功率 +5pp、伤害 ×1.12；负面：队友未被击毁时不触发，且不减免自身受到的伤害。',
+    effects: [{ type: 'stress', value: -3 }],
+    mechanics: {
+      kind: 'revenge', hook: ['unit_destroyed', 'engage'], scope: 'self',
+      timing: '队友被击毁后（本场持续）',
+      condition: '本场己方已有单位被击毁',
+      effect: '进攻成功率 +5pp、伤害 ×1.12',
+      negative: '队友未被击毁时不触发；不减免自身伤害',
+      params: { chance: 0.05, dmgMult: 1.12 }
+    }
+  },
+  {
+    id: 'T-210', name: '突击队长', rarity: '金', tag: '指挥', score: 79,
+    desc: '他冲在最前面，也最清楚什么时候该把整条线压上去。【机制】触发：本方达成突破 / 核心打击时；条件：担任突破单位或核心打击执行者；效果：核心打击伤害 ×1.25，突破战果写入战报；负面：未达成突破时无效果，核心打击仍会承受反击。',
+    effects: [{ type: 'stat', stat: 'CMD', value: 1 }],
+    mechanics: {
+      kind: 'assaultLeader', hook: ['breakthrough', 'core_strike'], scope: 'self',
+      timing: '本方达成突破 / 核心打击时',
+      condition: '担任突破单位或核心打击执行者',
+      effect: '核心打击伤害 ×1.25，突破战果写入战报',
+      negative: '未达成突破时无效果；核心打击仍会承受反击',
+      params: { coreDmgMult: 1.25 }
+    }
+  },
+  {
+    id: 'T-215', name: '反激光机动', rarity: '稀有', tag: '机动', score: 58,
+    desc: '激光照射有半秒的预热。那半秒，就是他翻滚的窗口。【机制】触发：每次交火结算时；条件：敌方场上存在激光级或重激光级集群；效果：成功率 +4pp；负面：敌方无激光单位时不生效。',
+    effects: [{ type: 'stat', stat: 'MOB', value: 1 }],
+    mechanics: {
+      kind: 'antiLaser', hook: 'engage', scope: 'self',
+      timing: '每次交火结算时',
+      condition: '敌方场上存在激光级 / 重激光级集群',
+      effect: '成功率 +4pp',
+      negative: '敌方无激光单位时不生效',
+      params: { chance: 0.04 }
+    }
+  },
+  {
+    id: 'T-216', name: '夜战专家', rarity: '稀有', tag: '侦察', score: 62,
+    desc: '夜里看不见的东西，他靠声音和热源就能补全。【机制】触发：战斗开始时（整场光环）；条件：夜战环境（state.flags.nightBattle 或天气为夜）；效果：本方全程成功率 +6pp；负面：白天作战时完全无效。',
+    effects: [{ type: 'stat', stat: 'SNS', value: 1 }],
+    mechanics: {
+      kind: 'nightOwl', hook: 'battle_start', scope: 'team',
+      timing: '战斗开始时（整场光环）',
+      condition: '夜战环境（导航 / 天气判定为夜）',
+      effect: '本方全程成功率 +6pp',
+      negative: '白天作战时完全无效',
+      params: { chance: 0.06 }
+    }
+  },
+  {
+    id: 'T-217', name: '联军协调', rarity: '金', tag: '团队', score: 74,
+    desc: '把三种语言、四套战术手册拧成一条命令。多国部队里，这种人比王牌值钱。【机制】触发：战斗开始时（整场光环）；条件：出战名单包含 ≥3 个国家；效果：本方全程成功率 +3pp；负面：单一国家部队无加成。',
+    effects: [{ type: 'stat', stat: 'CMD', value: 1 }],
+    mechanics: {
+      kind: 'coalitionAce', hook: 'battle_start', scope: 'team',
+      timing: '战斗开始时（整场光环）',
+      condition: '出战名单包含 ≥3 个国家',
+      effect: '本方全程成功率 +3pp',
+      negative: '单一国家部队无加成',
+      params: { chance: 0.03, minNations: 3 }
+    }
+  },
+  {
+    id: 'T-218', name: '死守', rarity: '稀有', tag: '防御', score: 61,
+    desc: '没有预备队了。那就用最后一排人把阵地钉在地上。【机制】触发：每次交火结算时；条件：担任防御方且无存活预备单位；效果：防御成功率 +6pp；负面：有预备队时无加成。',
+    effects: [{ type: 'stat', stat: 'SNS', value: 1 }],
+    mechanics: {
+      kind: 'holdLine', hook: 'engage', scope: 'self',
+      timing: '每次交火结算时',
+      condition: '担任防御方且无存活预备单位',
+      effect: '防御成功率 +6pp',
+      negative: '有预备队时无加成',
+      params: { chance: 0.06 }
+    }
+  },
+  {
+    id: 'T-219', name: '破釜沉舟', rarity: '稀有', tag: '心理', score: 67,
+    desc: '退路被自己炸掉之后，扣扳机的手就不会再犹豫。【机制】触发：每次交火结算时；条件：自身 HP < 40% 且无存活预备单位；效果：造成伤害 ×1.2；负面：有预备或 HP ≥ 40% 时无加成。',
+    effects: [{ type: 'stat', stat: 'PWR', value: 1 }],
+    mechanics: {
+      kind: 'desperate', hook: 'engage', scope: 'self',
+      timing: '每次交火结算时',
+      condition: '自身 HP < 40% 且无存活预备单位',
+      effect: '造成伤害 ×1.2',
+      negative: '有预备或 HP ≥ 40% 时无加成',
+      params: { hpBelow: 0.4, dmgMult: 1.2 }
+    }
+  },
+  {
+    id: 'T-221', name: '老兵节奏', rarity: '普通', tag: '心理', score: 42,
+    desc: '前两轮先摸清对手的节奏，第三轮开始，他按自己的拍子打。【机制】触发：本场第 3 次交火起；条件：本场交火数 ≥ 3；效果：成功率 +2pp；负面：前两次交火无加成。',
+    effects: [{ type: 'stress', value: -2 }],
+    mechanics: {
+      kind: 'veteranRhythm', hook: 'engage', scope: 'self',
+      timing: '本场第 3 次交火起',
+      condition: '本场交火数 ≥ 3',
+      effect: '成功率 +2pp',
+      negative: '前两次交火无加成',
+      params: { minPitch: 2, chance: 0.02 }
+    }
+  },
+  {
+    id: 'T-222', name: '协同射击', rarity: '普通', tag: '射击', score: 45,
+    desc: '三个人的弹道重叠成一个点，火力才真正成立。【机制】触发：每次交火结算时；条件：担任进攻方且本方参战单位 ≥ 3；效果：进攻成功率 +3pp；负面：参战不足 3 时无效。',
+    effects: [{ type: 'stat', stat: 'ACC', value: 1 }],
+    mechanics: {
+      kind: 'coordinatedFire', hook: 'engage', scope: 'self',
+      timing: '每次交火结算时',
+      condition: '担任进攻方且本方参战单位 ≥ 3',
+      effect: '进攻成功率 +3pp',
+      negative: '参战不足 3 时无效',
+      params: { minParticipants: 3, chance: 0.03 }
+    }
+  },
+  {
+    id: 'T-214', name: '激光恐惧', rarity: '负面', tag: '心理', score: 8,
+    desc: '激光预热的声音会让他手心出汗。那是上一场留下的后遗症。【机制】触发：每次交火结算时；条件：敌方场上存在激光级或重激光级集群；效果：成功率 −3pp；负面：负面特性——敌方无激光时也白占一条特性。',
+    effects: [{ type: 'stress', value: 6 }],
+    mechanics: {
+      kind: 'laserAllergy', hook: 'engage', scope: 'self',
+      timing: '每次交火结算时',
+      condition: '敌方场上存在激光级 / 重激光级集群',
+      effect: '成功率 −3pp',
+      negative: '负面特性；敌方无激光时也白占一条特性',
+      params: { chance: -0.03 }
+    }
+  },
+  // ── 机制特性 v4：训练 / 后勤 / 经济 / 事件 ──
+  {
+    id: 'T-223', name: '训练狂', rarity: '稀有', tag: '训练', score: 58,
+    desc: '别人收操了，他还在靶场。天赋不够，训练量来凑。【机制】触发：每周训练结算时；条件：正常参训（非伤病 / 休整）；效果：周训练经验 ×1.12；负面：疲劳增长不变，过度训练时压力照样累积。',
+    effects: [{ type: 'stat', stat: 'ACC', value: 1 }],
+    mechanics: {
+      kind: 'trainingFanatic', hook: 'weekly_training', scope: 'self',
+      timing: '每周训练结算时',
+      condition: '正常参训（非伤病 / 休整）',
+      effect: '周训练经验 ×1.12',
+      negative: '疲劳增长不变，过度训练时压力照样累积',
+      params: { xpMult: 1.12 }
+    }
+  },
+  {
+    id: 'T-224', name: '卡片吸收', rarity: '稀有', tag: '训练', score: 57,
+    desc: '同一张训练卡，他能比别人多榨出两成东西。【机制】触发：训练卡经验结算时；条件：训练卡产生经验值；效果：训练卡经验 ×1.2；负面：卡片带来的疲劳不受影响。',
+    effects: [{ type: 'stat', stat: 'EXE', value: 1 }],
+    mechanics: {
+      kind: 'cardAbsorb', hook: 'training_card', scope: 'self',
+      timing: '训练卡经验结算时',
+      condition: '训练卡产生经验值',
+      effect: '训练卡经验 ×1.2',
+      negative: '卡片带来的疲劳不受影响',
+      params: { cardXpMult: 1.2 }
+    }
+  },
+  {
+    id: 'T-225', name: '黄格嗅觉', rarity: '普通', tag: '训练', score: 40,
+    desc: '一眼就能看出哪块训练位今天最值钱。【机制】触发：训练盘踩到黄格时；条件：本周训练效率被黄格提升；效果：黄格效率倍率 ×1.15；负面：不改变白格与其他格子的收益。',
+    effects: [{ type: 'stat', stat: 'ACC', value: 1 }],
+    mechanics: {
+      kind: 'yellowSense', hook: 'yellow_tile', scope: 'self',
+      timing: '训练盘踩到黄格（训练效率格）时',
+      condition: '本周训练效率被黄格提升',
+      effect: '黄格效率倍率 ×1.15',
+      negative: '不改变白格与其他格子的收益',
+      params: { yellowMult: 1.15 }
+    }
+  },
+  {
+    id: 'T-226', name: '维修直觉', rarity: '稀有', tag: '后勤', score: 59,
+    desc: '听声音就知道是哪个关节先坏。整备班最喜欢也最怕这种人。【机制】触发：每周基地维修结算时；条件：所在单位进入维修名单；效果：维修速度 ×1.25、维修费用 ×0.85；负面：不减少备件消耗，对医疗无效。',
+    effects: [{ type: 'repair', value: 5 }],
+    mechanics: {
+      kind: 'repairIntuition', hook: 'base_repair', scope: 'self',
+      timing: '每周基地维修结算时',
+      condition: '所在单位进入维修名单',
+      effect: '维修速度 ×1.25、维修费用 ×0.85',
+      negative: '不减少备件消耗；对医疗无效',
+      params: { speedMult: 1.25, costMult: 0.85 }
+    }
+  },
+  {
+    id: 'T-227', name: '军需家', rarity: '稀有', tag: '后勤', score: 54,
+    desc: '预算表上的每一行他都背得下来。省下来的钱，会变成前线的备件。【机制】触发：每月资源结算时；条件：部队存在且非崩溃状态；效果：月收入 ×1.03；负面：只增加收入，不减少支出。',
+    effects: [{ type: 'res', key: 'CR', value: 200 }],
+    mechanics: {
+      kind: 'quartermaster', hook: 'economy', scope: 'collection',
+      timing: '每月资源结算时',
+      condition: '部队存在且非崩溃状态',
+      effect: '月收入 ×1.03',
+      negative: '只增加收入，不减少支出',
+      params: { incomeMult: 1.03 }
+    }
+  },
+  {
+    id: 'T-228', name: '事件老手', rarity: '普通', tag: '心理', score: 41,
+    desc: '军部、记者、盟军、黑市——什么场面他都见过，什么话都接得住。【机制】触发：事件结算时；条件：事件产生压力变化且目标包含该机师；效果：事件压力增加量 ×0.7；负面：只压制压力，不增加事件收益。',
+    effects: [{ type: 'stress', value: -4 }],
+    mechanics: {
+      kind: 'eventVeteran', hook: 'event', scope: 'self',
+      timing: '事件结算时',
+      condition: '事件产生压力变化且目标包含该机师',
+      effect: '事件压力增加量 ×0.7',
+      negative: '只压制压力，不增加事件收益',
+      params: { stressMult: 0.7 }
+    }
+  },
+  {
+    id: 'T-229', name: '士气家', rarity: '普通', tag: '心理', score: 38,
+    desc: '每周都能把班里的气氛往上抬一点。士气是消耗品，他会补。【机制】触发：每周训练结算时；条件：正常参训；效果：额外恢复 2 点压力；负面：不恢复疲劳。',
+    effects: [{ type: 'stress', value: -4 }],
+    mechanics: {
+      kind: 'morale', hook: 'weekly_training', scope: 'self',
+      timing: '每周训练结算时',
+      condition: '正常参训',
+      effect: '额外恢复 2 点压力',
+      negative: '不恢复疲劳',
+      params: { stressDelta: -2 }
+    }
+  },
+  {
+    id: 'T-230', name: '完美主义', rarity: '负面', tag: '训练', score: 12,
+    desc: '一张卡要练到每个动作都对齐才肯翻页。效率，就是这么丢的。【机制】触发：训练卡经验结算时；条件：训练卡产生经验值；效果：训练卡经验 ×0.85；负面：负面特性，越高强度的卡损失越大。',
+    effects: [{ type: 'stat', stat: 'ACC', value: -1 }],
+    mechanics: {
+      kind: 'perfectionist', hook: 'training_card', scope: 'self',
+      timing: '训练卡经验结算时',
+      condition: '训练卡产生经验值',
+      effect: '训练卡经验 ×0.85',
+      negative: '负面特性；越高强度的卡损失越大',
+      params: { cardXpMult: 0.85 }
+    }
   }
 ];
 
@@ -556,45 +942,80 @@ function rollNormalTrait(state, exclude, allowNegative) {
 }
 
 /**
+ * 由存档种子 + 新兵的稳定字段派生本机师的特性随机流种子。
+ * 背景：createPilot 生成的 pilot.id 含 Math.random()，若以 id 的哈希做随机源，
+ * 同一 seed 的新档每次都会抽到不同特性 —— 战斗机制接入后会让平衡不可复现。
+ * 有 state.seed 时走确定性路径（v4 可复现性修复）；没有 seed 的临时 state 保持原行为。
+ */
+function stableTraitSeed(state, pilot) {
+  const st = state || {};
+  if (!Number.isFinite(Number(st.seed))) return null;
+  let h = 2166136261 >>> 0;
+  const mix = (v) => {
+    const s = String(v == null ? '' : v);
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  };
+  mix(Number(st.seed) >>> 0);
+  mix(pilot && pilot.name);
+  mix(pilot && pilot.nation);
+  mix(pilot && pilot.bornYear);
+  mix(pilot && pilot.age);
+  mix(pilot && pilot.gender);
+  mix(pilot && pilot.preferred);
+  mix(Array.isArray(pilot && pilot.focus) ? pilot.focus.join(',') : '');
+  mix(st.year);
+  mix(st.week);
+  mix(Array.isArray(st.pilots) ? st.pilots.length : 0);
+  mix(Array.isArray(pilot && pilot.personal) ? pilot.personal.join(',') : '');
+  return (h >>> 0) || 1;
+}
+
+/**
  * 为新兵随机 0—3 条个人特性 ID。
- * 由 number-dev 在 createPilot 里接线：`pilot.personal = rollStartingTraits(state, pilot)`。
- * 使用 state.rng 随机流，可存档 / 可复现；会跳过 pilot 已有的特性（便于重抽）。
- * @param {object} state 需要 state.rng
+ * 由 createPilot 接线：`pilot.personal = rollStartingTraits(state, pilot)`。
+ * - 有 state.seed：以「seed + 新兵稳定字段」派生本地随机流 → 同 seed 同结果（可存档 / 可复现）；
+ * - 无 state.seed（临时 state / 工具）：沿用 state.rng 随机流；
+ * - 会跳过 pilot 已有的特性（便于重抽）。
+ * @param {object} state 需要 state.seed 或 state.rng
  * @param {object} [pilot] 新兵（用 preferred/personal 做去重）
  * @returns {string[]} 特性 ID 数组（长度 0—3，无重复）
  */
 export function rollStartingTraits(state, pilot) {
   const st = state || {};
+  const seed = stableTraitSeed(st, pilot);
+  const rollState = seed == null ? st : { rng: seed };
   const existing = new Set(Array.isArray(pilot && pilot.personal) ? pilot.personal : []);
   const picked = [];
-  const count = Math.min(3, rollCount(st));
-  const jackpot = rng(st) < STARTING_TRAIT_CONFIG.jackpotRate;
+  const count = Math.min(3, rollCount(rollState));
+  const jackpot = rng(rollState) < STARTING_TRAIT_CONFIG.jackpotRate;
 
   if (jackpot) {
-    const useLegendary = rng(st) < STARTING_TRAIT_CONFIG.jackpotLegendaryRate;
-    const leg = useLegendary ? pickFrom(st, POOL_BY_RARITY['传说'], existing) : null;
+    const useLegendary = rng(rollState) < STARTING_TRAIT_CONFIG.jackpotLegendaryRate;
+    const leg = useLegendary ? pickFrom(rollState, POOL_BY_RARITY['传说'], existing) : null;
     if (leg) { picked.push(leg.id); existing.add(leg.id); }
     // 双稀有路线；传说池被抽空 / 抽到双稀有分支时保底两条稀有及以上
     if (!leg) {
       while (picked.length < 2) {
-        const rare = pickFrom(st, RARE_PLUS_POOL, existing);
+        const rare = pickFrom(rollState, RARE_PLUS_POOL, existing);
         if (!rare) break;
         picked.push(rare.id); existing.add(rare.id);
       }
     }
     const target = Math.max(count, picked.length, 1);
     while (picked.length < Math.min(3, target)) {
-      const t = rollNormalTrait(st, existing, false);
+      const t = rollNormalTrait(rollState, existing, false);
       if (!t) break;
       picked.push(t.id); existing.add(t.id);
     }
+    if (seed != null) st.rng = rollState.rng >>> 0;
     return picked.slice(0, 3);
   }
 
   while (picked.length < count) {
-    const t = rollNormalTrait(st, existing, true);
+    const t = rollNormalTrait(rollState, existing, true);
     if (!t) break;
     picked.push(t.id); existing.add(t.id);
   }
+  if (seed != null) st.rng = rollState.rng >>> 0;
   return picked;
 }

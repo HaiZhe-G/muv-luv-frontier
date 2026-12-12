@@ -38,6 +38,12 @@ try {
 } catch (e) {
   LOADOUT = null;
 }
+// 特性机制执行层（v4）：条件触发型特性（战斗/训练/后勤）统一由 trait_effects.js 计算。
+import {
+  initBattleTraits, collectTraitMods, onBattleEvent,
+  applyTraitDamageReduction, traitTryReroll, traitCrashMods, traitCoreDamageMult,
+  traitAuraChance, traitTlDebuff, traitBattleNotes
+} from './trait_effects.js';
 
 // ---------- 核心常数 ----------
 export const BATTLE_CONST = Object.freeze({
@@ -1442,7 +1448,8 @@ function baseCoreDamage(battle, scorer) {
   return Math.max(1, Math.round(
     BATTLE_CONST.CORE_DMG_BASE * BATTLE_TUNING.coreScale *
     (1 + BATTLE_CONST.CORE_DMG_PWR * (pwr + mob)) *
-    (1 + BATTLE_CONST.CORE_DMG_G1 * (g1 / 20)) * rand
+    (1 + BATTLE_CONST.CORE_DMG_G1 * (g1 / 20)) * rand *
+    traitCoreDamageMult(battle, scorer) // 特性机制 v4：突击队长核心打击增伤
   ));
 }
 
@@ -1548,13 +1555,17 @@ function crashCheck(battle, side, unit) {
   for (const s of SIDES) battle.runners[s] = battle.runners[s].filter(r => r.unitId !== unit.id);
   const g8 = unit.general && unit.general.G8 != null ? unit.general.G8 : 7;
   const g9 = unit.general && unit.general.G9 != null ? unit.general.G9 : 7;
+  // 特性机制 v4：被击坠时的生还判定修正（八分钟余烬等）
+  const crashFx = traitCrashMods(battle, unit);
   const pInj = clamp(BATTLE_CONST.INJ_BASE - BATTLE_CONST.INJ_SLOPE * (g8 - 7), BATTLE_CONST.INJ_MIN, BATTLE_CONST.INJ_MAX);
   const injured = bChance(battle, pInj);
   let outcome = '生还';
   if (injured) {
-    const pDeath = clamp(BATTLE_CONST.DEATH_BASE - BATTLE_CONST.DEATH_SLOPE * (g9 - 7), BATTLE_CONST.DEATH_MIN, BATTLE_CONST.DEATH_MAX);
+    const pDeathBase = clamp(BATTLE_CONST.DEATH_BASE - BATTLE_CONST.DEATH_SLOPE * (g9 - 7), BATTLE_CONST.DEATH_MIN, BATTLE_CONST.DEATH_MAX);
+    const pDeath = clamp(pDeathBase * (crashFx.deathMult || 1), 0, 1);
     outcome = bChance(battle, pDeath) ? '死亡' : '重伤';
   }
+  for (const n of crashFx.notes) log(battle, 'trait', n);
   unit.pilotOutcome = outcome;
   const st = battle.stats[side];
   if (outcome === '死亡') { st.deaths += 1; unit.pilotOutcomeType = 'dead'; }
@@ -1565,6 +1576,9 @@ function crashCheck(battle, side, unit) {
     `${sideLabel(side)} ${unit.label}「${unit.name}」单位损毁：${injured ? `抗伤病失败 → ${outcome}` : '抗伤病成功 → 生还'}`,
     { unitId: unit.id, side, outcome });
   pushText(battle, `${sideLabel(side)} ${unit.label}「${unit.name}」损毁（${outcome}）。`);
+  // 特性机制 v4：队友被击毁事件（复仇 / 恐慌），本场持续生效
+  const destroyedEvt = onBattleEvent(battle, 'unit_destroyed', { unit, side });
+  for (const n of destroyedEvt.notes) log(battle, 'trait', n);
 }
 
 function resolveDestroyed(battle) {
@@ -1827,6 +1841,17 @@ function resolveEngagement(state, battle, cardId) {
   const atkCard = chooseCard(battle, p.atkCards, playerIsAtk ? cardId : null, p.defCards);
   const defCard = chooseCard(battle, p.defCards, playerIsAtk ? null : cardId, p.atkCards);
   const { ctx, atkSuppressed, defSuppressed } = collectContext(battle, p, atkCard, defCard);
+  // 特性机制 v4：交火前聚合双方参战单位的条件型机制
+  // （残血 / 首次交火 / 防守方 / 无预备 / 敌方激光 / 夜战 / 连续战斗 / 参战≥3 …）
+  const atkUnitTrait = collectTraitMods(p.atkParticipants, 'engage', {
+    battle, role: 'atk', side: atkSide, foeSide: defSide, pending: p,
+    participantCount: (p.atkParticipants || []).length
+  });
+  const defUnitTrait = collectTraitMods(p.defParticipants, 'engage', {
+    battle, role: 'def', side: defSide, foeSide: atkSide, pending: p,
+    participantCount: (p.defParticipants || []).length
+  });
+  const traitNotes = atkUnitTrait.notes.concat(defUnitTrait.notes);
 
   const atkCmd = commandInfo(battle, atkSide, atkSide);
   const defCmd = commandInfo(battle, defSide, atkSide);
@@ -1849,6 +1874,9 @@ function resolveEngagement(state, battle, cardId) {
     if (p.compare.cmdDiff > 0) defTL = clamp(defTL - 1, 1, 10);
     else atkTL = clamp(atkTL - 1, 1, 10);
   }
+  // 特性机制 v4：电子干扰（整场 TL 压制）+ 条件型 TL 修正
+  atkTL = clamp(atkTL - traitTlDebuff(battle, atkSide) + (atkUnitTrait.tlMod || 0), BATTLE_CONST.TL_MIN, BATTLE_CONST.TL_MAX);
+  defTL = clamp(defTL - traitTlDebuff(battle, defSide) + (defUnitTrait.tlMod || 0), BATTLE_CONST.TL_MIN, BATTLE_CONST.TL_MAX);
   // TL 直接进入成功率与伤害（BALANCE_BATTLE R4）
   const tlDiff = clamp(atkTL - defTL, -8, 8);
   const tlChance = clamp(BATTLE_CONST.TL_CHANCE_SLOPE * tlDiff, -BATTLE_CONST.TL_CHANCE_CAP, BATTLE_CONST.TL_CHANCE_CAP);
@@ -1875,14 +1903,42 @@ function resolveEngagement(state, battle, cardId) {
     + ctx.defChance + (defBoost.chance || 0) - tlChance + defCounter.chance,
     BATTLE_CONST.CHANCE_MIN, BATTLE_CONST.CHANCE_MAX);
 
-  const atkRoll = bRnd(battle), defRoll = bRnd(battle);
-  const atkSuccess = atkRoll < atkChance;
-  const defSuccess = defRoll < defChance;
+  // 特性机制 v4：条件型成功率修正 + 整场光环（夜战专家 / 联军协调）
+  atkChance = clamp(atkChance + atkUnitTrait.chance + traitAuraChance(battle, atkSide), BATTLE_CONST.CHANCE_MIN, BATTLE_CONST.CHANCE_MAX);
+  defChance = clamp(defChance + defUnitTrait.chance + traitAuraChance(battle, defSide), BATTLE_CONST.CHANCE_MIN, BATTLE_CONST.CHANCE_MAX);
+
+  let atkRoll = bRnd(battle), defRoll = bRnd(battle);
+  let atkSuccess = atkRoll < atkChance;
+  let defSuccess = defRoll < defChance;
+  // 幸运：每场一次失败重掷（仅当参战单位携带「幸运」时才消耗额外随机数，旧对局随机流不受影响）
+  if (!atkSuccess) {
+    const re = traitTryReroll(battle, atkSide, p.atkParticipants);
+    if (re) {
+      atkRoll = bRnd(battle); atkSuccess = atkRoll < atkChance;
+      traitNotes.push(`幸运：${re.name} 重掷${sideLabel(atkSide)}进攻判定 → ${atkSuccess ? '成功' : '仍失败'}`);
+    }
+  }
+  if (!defSuccess) {
+    const re = traitTryReroll(battle, defSide, p.defParticipants);
+    if (re) {
+      defRoll = bRnd(battle); defSuccess = defRoll < defChance;
+      traitNotes.push(`幸运：${re.name} 重掷${sideLabel(defSide)}防御判定 → ${defSuccess ? '成功' : '仍失败'}`);
+    }
+  }
   let outcome;
   if (atkSuccess && !defSuccess) outcome = OUTCOMES.BREAKTHROUGH;
   else if (!atkSuccess && defSuccess) outcome = OUTCOMES.COUNTERED;
   else if (atkSuccess && defSuccess) outcome = OUTCOMES.CLASH;
   else outcome = OUTCOMES.DISENGAGE;
+
+  // 特性机制 v4：判定成功后才结算的机制（伏击专家等）
+  const atkPostTrait = collectTraitMods(p.atkParticipants, 'attack_success', {
+    battle, role: 'atk', side: atkSide, foeSide: defSide, success: atkSuccess, pending: p
+  });
+  const defPostTrait = collectTraitMods(p.defParticipants, 'defense_success', {
+    battle, role: 'def', side: defSide, foeSide: atkSide, success: defSuccess, pending: p
+  });
+  traitNotes.push(...atkPostTrait.notes, ...defPostTrait.notes);
 
   const last = {
     round: battle.round, phase: battle.phase, pitch: battle.pitch + 1,
@@ -1908,6 +1964,19 @@ function resolveEngagement(state, battle, cardId) {
       def: { TL: defBoost.TL || 0, CMD: defBoost.CMD || 0, EXE: defBoost.EXE || 0, chance: +(defBoost.chance || 0).toFixed(3) },
     },
     empty: { atk: !!p.compare.atkEmpty, def: !!p.compare.defEmpty },
+    // 特性机制 v4：本交火实际触发的机制 / 数值修正（战报与测试可读）
+    trait: {
+      atkChance: +atkUnitTrait.chance.toFixed(3),
+      defChance: +defUnitTrait.chance.toFixed(3),
+      atkTl: -traitTlDebuff(battle, atkSide) + (atkUnitTrait.tlMod || 0),
+      defTl: -traitTlDebuff(battle, defSide) + (defUnitTrait.tlMod || 0),
+      aura: { atk: +traitAuraChance(battle, atkSide).toFixed(3), def: +traitAuraChance(battle, defSide).toFixed(3) },
+      atkDmgMult: +((atkUnitTrait.dmgMult || 1) * (atkSuccess ? (atkPostTrait.dmgMult || 1) : 1)).toFixed(2),
+      defDmgMult: +((defUnitTrait.dmgMult || 1) * (defSuccess ? (defPostTrait.dmgMult || 1) : 1)).toFixed(2),
+      triggered: [...new Set([...atkUnitTrait.triggered, ...defUnitTrait.triggered, ...atkPostTrait.triggered, ...defPostTrait.triggered])],
+      notes: traitNotes,
+      damageReduction: []
+    },
     atkChance: +atkChance.toFixed(3), defChance: +defChance.toFixed(3),
     atkRoll: +atkRoll.toFixed(3), defRoll: +defRoll.toFixed(3),
     atkSuccess, defSuccess, outcome: outcome,
@@ -1936,6 +2005,7 @@ function resolveEngagement(state, battle, cardId) {
   log(battle, 'roll',
     `双方独立掷骰：进攻 ${(atkChance * 100).toFixed(1)}% → ${(atkRoll * 100).toFixed(1)} ${atkSuccess ? '成功' : '失败'}；` +
     `防御 ${(defChance * 100).toFixed(1)}% → ${(defRoll * 100).toFixed(1)} ${defSuccess ? '成功' : '失败'} → ${OUTCOME_LABEL[outcome]}`);
+  if (traitNotes.length) log(battle, 'trait', `特性机制：${[...new Set(traitNotes)].join('；')}`);
 
   // ── 伤害：进攻成功 → 进攻参战单位按 PWR 打击防御参战单位 ──
   const atkParticipants = p.atkParticipants.filter(u => u.present && u.alive);
@@ -1945,13 +2015,16 @@ function resolveEngagement(state, battle, cardId) {
     last.noContact = true;
     log(battle, 'draw', '本交火接触中断：一方 0 参战单位，重新调度');
   } else {
+    // 特性机制 v4：条件型伤害倍率（逆境反击 / 破釜沉舟 / 伏击专家 …）
+    const atkTraitDmg = (atkUnitTrait.dmgMult || 1) * (atkSuccess ? (atkPostTrait.dmgMult || 1) : 1);
+    const defTraitDmg = (defUnitTrait.dmgMult || 1) * (defSuccess ? (defPostTrait.dmgMult || 1) : 1);
     if (atkSuccess && !ctx.noAtkDamage) {
-      const events = buildAtkDamage(battle, p, ctx, atkParticipants, defParticipants, atkCounter.dmgMult * tlAtkDmg);
+      const events = buildAtkDamage(battle, p, ctx, atkParticipants, defParticipants, atkCounter.dmgMult * tlAtkDmg * atkTraitDmg);
       last.damageEvents.push(...events);
     }
     // ── 伤害：防御成功 → 防御参战单位按 PWR 反击进攻参战单位 ──
     if (defSuccess && !ctx.noDefDamage) {
-      const events = buildDefDamage(battle, p, ctx, atkParticipants, defParticipants, defCounter.dmgMult * tlDefDmg);
+      const events = buildDefDamage(battle, p, ctx, atkParticipants, defParticipants, defCounter.dmgMult * tlDefDmg * defTraitDmg);
       last.damageEvents.push(...events);
     }
   }
@@ -1968,6 +2041,13 @@ function resolveEngagement(state, battle, cardId) {
     const healSide = (defCard && defCard.special === 'DRONE') ? defSide : atkSide;
     last.heal = healLowest(battle, healSide, ctx.heal);
     if (last.heal) log(battle, 'heal', `维修无人机：${last.heal.name} 修复 ${last.heal.heal} 点结构性损伤`);
+  }
+  // 特性机制 v4：受伤改写（铁壁首次减伤 / 诱饵大师转移伤害）
+  const traitGuardNotes = applyTraitDamageReduction(battle, last.damageEvents);
+  if (traitGuardNotes.length) {
+    traitNotes.push(...traitGuardNotes);
+    last.trait.damageReduction = traitGuardNotes.slice();
+    for (const n of traitGuardNotes) log(battle, 'trait', n);
   }
   applyDamageEvents(battle, last.damageEvents);
 
@@ -1993,12 +2073,21 @@ function resolveEngagement(state, battle, cardId) {
     last.coreStrike = adv.coreStrike;
     last.coreStrikeEvents = adv.strikeEvents || [];
     if (adv.strikeEvents && adv.strikeEvents.length) {
+      // 核心打击同样吃「铁壁 / 诱饵」等受伤机制
+      const coreGuard = applyTraitDamageReduction(battle, adv.strikeEvents);
+      for (const n of coreGuard) log(battle, 'trait', n);
       applyDamageEvents(battle, adv.strikeEvents);
       const total = adv.strikeEvents.reduce((s, e) => s + e.dmg, 0);
       log(battle, 'core', `核心打击：${adv.coreStrike.map(u => u.name).join('、')} 对敌方核心区域造成 ${total} 点范围伤害`);
+      const coreEvt = onBattleEvent(battle, 'core_strike', { side: atkSide, R: adv.R });
+      for (const n of coreEvt.notes) log(battle, 'trait', n);
     }
     for (const m of adv.moves) log(battle, 'advance', m.text);
-    if (adv.R > 0) log(battle, 'breakthrough', `突破阶段 ${roman(adv.R)}：${adv.coreStrike.length ? '突破梯队归零' : '突入单位进入推进带'}`);
+    if (adv.R > 0) {
+      log(battle, 'breakthrough', `突破阶段 ${roman(adv.R)}：${adv.coreStrike.length ? '突破梯队归零' : '突入单位进入推进带'}`);
+      const btEvt = onBattleEvent(battle, 'breakthrough', { side: atkSide, R: adv.R });
+      for (const n of btEvt.notes) log(battle, 'trait', n);
+    }
   }
 
   // 重新统计伤害（核心打击后可能有新的损毁）
@@ -2235,11 +2324,14 @@ export function createBattle(state, enemy = {}) {
   battle.units.enemy = buildEnemyUnits(battle, state, enemy);
   battle.playerUnits = battle.units.player;
   battle.enemyUnits = battle.units.enemy;
+  // 特性机制 v4：战斗开始光环（队长 CMD / 电子战 TL / 夜战 / 多国联军）。不消耗随机数。
+  battle.traitStartNotes = initBattleTraits(battle, state);
   battle.firstSide = decideFirstSide(battle);
   battle.attackerSide = battle.firstSide;
   log(battle, 'start',
     `战斗开始：${SIDE_LABEL_LONG.player}（12 单位） vs ${SIDE_LABEL_LONG.enemy}（12 集群）；` +
     `战线 ${battle.frontId || '—'}，${battle.createdAt.year} 年 W${battle.createdAt.week}；${sideLabel(battle.firstSide)}先手。`);
+  for (const note of (battle.traitStartNotes || [])) log(battle, 'trait', `特性机制 · ${note}`);
   pushText(battle, `战斗开始：我方 vs BETA（12 对 12）。`);
   if (checkEnd(battle, 'annihilation')) return battle;
   prepareEngagement(state, battle);
